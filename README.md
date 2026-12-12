@@ -1,0 +1,202 @@
+# Human3D
+
+A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared world, the server and the rules are the same; the client now draws a perspective 3D world with real terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. There are no external 3D assets: every model is made from Babylon primitives.
+
+![The coast at noon](docs/screenshot.png)
+
+![Night by the torch](docs/night.png)
+
+## What is in the game
+
+- **One shared map**: the world grows as you explore. Each side gains a new band when someone gets close to the edge.
+- **Islands and sea**: deep ocean separates the lands. You can only reach the islands by boat; on foot the water blocks you.
+- **Biomes**: plains, forests, deserts and mountain ranges, each with its own ground color and resources.
+- **3D camera**: a perspective view that follows your character. Zoom with the wheel, drag with the middle mouse button to look around, and press `Q` (or the minimap buttons) to turn the view 90°. The minimap turns with it.
+- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). Fill gives the soil back into a hole, or places a dirt block on open ground (up to 2 high). A placed block lifts the ground, so you can walk and stand on it.
+- **Buried ore**: hidden coal and copper seams up to 7 cuts deep. The deeper the seam, the more ore it gives. A prospecting sign warns you when a seam is near.
+- **Trees, stones and saplings**: cutting a tree gives wood and 3 saplings, but it does not grow back. A planted sapling becomes a new tree. Loose stone and ore do not come back either.
+- **Crafting chain**: rope, stone hatchet, pickaxe, plank, brick, charcoal, copper bar, wire, hammer and boat.
+- **Buildings**: campfire, workbench, floor, wall, shared chest and a furnace that smelts copper.
+- **Eras and discoveries**: Hands → Stone → Fire → Ceramics → Copper.
+- **Boat**: crosses the sea and reaches the islands. Get in and out with `V` or the **Boat** button.
+- **Day and night**: an 8-minute cycle with a moving sun and moon, stars, real-time shadows, a torch in your hand and warm light from campfires and furnaces. `?hora=22` freezes the clock at a given hour.
+- **Multiplayer**: several players in the same room, with an invite link, chat and a world saved on disk.
+- **Keyboard and mouse on desktop; touch, pinch to zoom and on-screen buttons on iPhone.**
+
+## Differences from the original
+
+- The 2.5D canvas renderer is replaced by a Babylon.js 3D scene (`src/render3d.ts`) and a library of primitive models (`src/models3d.ts`).
+- The server, the shared simulation, the UI, the crafting and the rules are reused from the original.
+- The terrain is drawn as 3D tiles with cliffs, pits and a water surface with depth-based color and foam.
+- The original's 2.5D-only effects (for example, torch shadows shaped like trees) are replaced by real-time sun shadows and a point-light torch.
+- The camera is perspective instead of isometric, so the same controls feel different: the wheel zooms, the middle button pans and `Q` turns the view.
+
+## Requirements
+
+- Node.js 20 or newer (tested with Node 24).
+- npm 10 or newer.
+- A browser with WebGL 2 (Chrome, Safari, Firefox). On iPhone, an up-to-date Safari.
+
+## Install and run in development
+
+```bash
+git clone https://github.com/brodrigos/Human3D.git
+cd Human3D
+npm ci
+npm run dev
+```
+
+Open `http://localhost:3000`.
+
+`npm run dev` starts two processes:
+
+| Process | Port | What it does |
+| --- | --- | --- |
+| Vite | 3000 | Serves the client and reloads on save. Forwards `/ws` to the server. |
+| Game server | 3001 | Authoritative simulation, WebSocket on `/ws` and files in the `data/` folder. |
+
+To play on an iPhone on the same Wi-Fi network, open `http://YOUR-COMPUTER-IP:3000`. Vite already listens on `0.0.0.0`.
+
+## Build and production
+
+```bash
+npm run build   # checks the types and builds the client into dist/
+npm start       # serves dist/ and the WebSocket on the same port
+```
+
+By default the server uses port `3001`. To change it:
+
+```bash
+PORT=8080 npm start
+```
+
+Open `http://localhost:8080`. In production, put a reverse proxy (Caddy, Nginx) in front and forward the `/ws` path too, with WebSocket support. Without it the game opens but does not connect.
+
+The server has a health check at `GET /health`, which answers `{"ok":true,"rooms":[...]}`.
+
+## Scripts
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Client and server together, with reload. |
+| `npm run dev:client` | Only Vite on port 3000. |
+| `npm run dev:server` | Only the server, with reload, on port 3001. |
+| `npm run build` | `tsc --noEmit` then `vite build`. |
+| `npm start` | Production server, serves `dist/`. |
+| `npm run typecheck` | Type check only. |
+
+## Environment variables
+
+| Name | Default | Use |
+| --- | --- | --- |
+| `PORT` | `3001` | HTTP and WebSocket port of the production server. |
+
+## How to play
+
+When the game opens, type a name and a room. Use the **Copy invite** button to send the room link to your friends: anyone who enters through the link lands in the same world.
+
+### Keyboard and mouse
+
+| Control | Action |
+| --- | --- |
+| `W A S D` or arrows | Walk (up goes up the screen, also after a view turn) |
+| Right click | Walk to a point |
+| Left click | Gather resource · use building |
+| Wheel | Zoom the 3D camera |
+| Middle drag | Move the view over the land (walk to come back) |
+| `C` | Crafting |
+| `B` | Build |
+| `E` | Dig mode |
+| `R` | Fill mode |
+| `P` | Plant mode |
+| `V` | Get in or out of the boat |
+| `Q` | Turn the camera 90° |
+| `Enter` | Chat |
+| `Esc` | Close panel or cancel |
+| `H` | Help |
+
+### Touch (iPhone)
+
+- Tap the ground to walk there, or tap a resource to gather it.
+- Drag to pan the camera and pinch to zoom.
+- The **Craft**, **Build**, **Dig**, **Plant**, **Boat**, **Rotate**, **Chat** and **?** buttons are on screen.
+
+### Digging and finding ore
+
+1. Make a stone pickaxe (sticks, stone and rope) to mine rock and seams.
+2. Tap **Dig** (or press `E`) and tap a tile near you. Each hit lowers the ground a little and gives **1 Soil** (or **1 Stone**, on rock ground).
+3. When you dig the first level, a "Sign of ... nearby" warning may appear. Dig the tiles around it to find the seam.
+4. When the cut reaches the depth of the seam, the tile turns into rock and gives the ore: coal or copper.
+5. **Filling** (or `R`) costs 1 Soil. On a hole it gives back one cut. On open ground it places a dirt block, up to 2 blocks high. The ground rises with the pile, so you can climb on it. Dig a block to get the soil back.
+6. Each tile takes up to 10 cuts. The ground near water stops going down, so the water does not come in: deep pits stay high on the hill.
+7. A deep seam gives more: a seam at depth 3 or more gives 2 ore per tile; at depth 6 or more it gives 3.
+
+### Trees, stones and saplings
+
+- A cut tree gives 2 Wood, 1 Stick and 3 Saplings. It does not grow back.
+- Press `P` (or tap **Plant**) and tap empty grass, forest or hill. It costs 1 sapling and a tree grows.
+- You cannot plant in a hole: fill it first.
+- Loose stone, coal, copper and iron also do not come back after you take them.
+
+### Boat and islands
+
+1. Make a workbench (8 Wood and 4 Stone).
+2. Craft a **Boat** at the workbench: 10 Wood and 3 Rope.
+3. Stand on a beach with water up to 3 tiles away and press `V` (or tap **Boat**). You get in the boat.
+4. At sea, walk with `W A S D`, by tapping the map, or by right-clicking. Gathering, digging and building are blocked while you are in the boat.
+5. When you reach an island, press `V` again. You step out on the first free ground near the boat.
+6. The boat stays in your inventory: it is not lost in the water. To go back, get in again near the shore.
+
+Iron already appears on the map, but it needs a bronze pickaxe: that is for the next phase.
+
+## Project structure
+
+```
+index.html          Game page and interface text
+src/                Client
+  main.ts           Entry point, player input, network and modes
+  render3d.ts        Babylon.js scene: terrain chunks, water, sky, lights, camera
+  models3d.ts       Primitive models: trees, rocks, resources, buildings, players, boat
+  state.ts          Local state and application of server ticks
+  ui.ts             Panels, hotbar, chat, toasts and help
+  net.ts            WebSocket with reconnect
+  daylight.ts       Day/night clock
+  icons.ts          Item and action icons
+  style.css         Interface style
+server/             Server
+  index.ts          HTTP, WebSocket and tick loop
+  sim.ts            Room: world, players, gathering, digging, crafting, save
+shared/             Code shared by both sides
+  constants.ts      Simulation constants and ranges
+  data.ts           Items, recipes, buildings, eras
+  types.ts          Types and client/server messages
+  worldgen.ts       World generation, relief and buried seams
+docs/               Screenshots used in this README
+```
+
+The server has the last word: the client only asks for actions and draws the state it gets, at 15 ticks per second.
+
+## World saving
+
+Each room is saved to `data/rooms/<room>.json` every 30 seconds and when a player leaves. The file holds the map seed, the current world size, the dig cuts, the seams already found, the planted trees, the gathered resources, the buildings, the discoveries, the chests, the furnaces, the boat and the inventories.
+
+The map grows on the server and each client rebuilds the new ground from the same seed. That keeps the world the same for everyone, even after it grows a lot.
+
+To start a new world, delete the room file with the server stopped. The `data/rooms/` folder is in `.gitignore`.
+
+## Known limits
+
+- This phase goes up to copper. Bronze, iron and electricity still have no tool or recipe.
+- There is no audio.
+- Saving is one JSON file per room; do not use this project as a large public server without changing the storage.
+- No login: the identity is a token in the browser. Do not use it on an open network without access control.
+- The 3D client is a visual port: the simulation, the items and the rules are the original ones.
+
+## Credits
+
+- Original game, server and rules: [human](https://github.com/brodrigos/human) by [brodrigos](https://github.com/brodrigos).
+- 3D client: this repository, built with [Babylon.js](https://www.babylonjs.com/).
+
+## Versions
+
+- **v0.1.0** — first 3D release: perspective camera, 3D terrain with cliffs and pits, water with depth and foam, sky with sun, moon and stars, real-time shadows, torch and fire light, primitive trees, rocks, resources, buildings, players and boat, day/night cycle, and the original shared world, crafting, building, digging and chat.

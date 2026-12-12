@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1d211a" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d211a'/%3E%3Cpath d='M16 5 27 16 16 27 5 16Z' fill='%236b8746'/%3E%3Cpath d='M16 11 21 16 16 21 11 16Z' fill='%23d9a441'/%3E%3C/svg%3E"
+    />
+    <title>Human3D — co-op sandbox in 3D</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game"></canvas>
+      <div id="vignette"></div>
+
+      <header id="hud-top">
+        <div class="hud-card" id="era-box">
+          <span class="label">Era</span>
+          <strong id="era">Hands</strong>
+          <div id="era-dots"></div>
+        </div>
+        <div class="hud-card" id="objective-box">
+          <span class="label">Goal</span>
+          <p id="objective-text">Loading the map…</p>
+        </div>
+        <div class="hud-card" id="clock-mini">
+          <span id="clock-icon-mini" aria-hidden="true">☀</span>
+          <span id="clock-time-mini">09:00</span>
+        </div>
+      </header>
+
+      <aside id="side">
+        <div class="hud-card" id="room-box">
+          <div class="clock-line">
+            <span id="clock-icon" aria-hidden="true">☀</span>
+            <span id="clock-time">09:00</span>
+          </div>
+          <div class="room-line">
+            <span class="label">Room</span>
+            <strong id="room-id">—</strong>
+          </div>
+          <button id="copy-link" class="ghost-btn" type="button">Copy invite</button>
+          <p id="connection" class="conn">connecting…</p>
+        </div>
+        <div class="hud-card" id="minimap-card">
+          <canvas id="minimap" width="200" height="200"></canvas>
+          <div id="map-buttons">
+            <button
+              type="button"
+              data-act="rotate-ccw"
+              title="Turn the map anti-clockwise"
+              aria-label="Turn the map anti-clockwise"
+            >↺</button>
+            <button
+              type="button"
+              data-act="rotate-cw"
+              title="Turn the map clockwise"
+              aria-label="Turn the map clockwise"
+            >↻</button>
+          </div>
+          <div id="players-list"></div>
+        </div>
+      </aside>
+
+      <div id="build-hint" class="hidden">
+        <span id="build-hint-text"></span>
+        <kbd>Esc</kbd>
+        <button id="build-cancel" type="button">Cancel</button>
+      </div>
+
+      <div id="tooltip" class="hidden"></div>
+
+      <div id="hotbar-wrap">
+        <div id="hotbar"></div>
+      </div>
+
+      <div id="chat">
+        <div id="chat-log"></div>
+        <input
+          id="chat-input"
+          maxlength="160"
+          autocomplete="off"
+          placeholder="Press Enter to talk…"
+        />
+      </div>
+
+      <div id="panels"></div>
+      <div id="toasts"></div>
+
+      <button id="help-btn" type="button" title="Help (H)">?</button>
+
+      <div id="touch-actions">
+        <button type="button" data-act="craft">Craft</button>
+        <button type="button" data-act="build">Build</button>
+        <button type="button" data-act="dig">Dig</button>
+        <button type="button" data-act="plant">Plant</button>
+        <button type="button" data-act="boat">Boat</button>
+        <button type="button" data-act="rotate">Rotate</button>
+        <button type="button" data-act="chat">Chat</button>
+        <button type="button" data-act="help">?</button>
+      </div>
+
+      <div id="help" class="overlay hidden">
+        <div class="modal help-modal">
+          <h2>How to play</h2>
+          <ul class="keys">
+            <li><kbd>W A S D</kbd><span>Walk (W walks up the screen)</span></li>
+            <li><kbd>Right click</kbd><span>Walk to a point</span></li>
+            <li><kbd>Click</kbd><span>Gather resource · use building</span></li>
+            <li><kbd>Wheel</kbd><span>Zoom the 3D camera</span></li>
+            <li><kbd>C</kbd><span>Crafting</span></li>
+            <li><kbd>B</kbd><span>Build</span></li>
+            <li><kbd>E</kbd><span>Dig the ground (finds hidden seams)</span></li>
+            <li><kbd>R</kbd><span>Fill a hole or place a dirt block (costs soil)</span></li>
+            <li><kbd>P</kbd><span>Plant a sapling (costs 1 sapling)</span></li>
+            <li><kbd>V</kbd><span>Get in / out of the boat (needs a boat)</span></li>
+            <li><kbd>Q</kbd><span>Turn the camera 90° (or use the minimap buttons)</span></li>
+            <li><kbd>Middle drag</kbd><span>Move the view over the land (walk to come back)</span></li>
+            <li><kbd>Enter</kbd><span>Chat</span></li>
+            <li><kbd>Esc</kbd><span>Close / cancel</span></li>
+          </ul>
+          <p class="help-note">
+            Everything is shared: the map, the chests, the furnaces and the colony's knowledge.
+            Anyone who enters through your link appears in the same world, and the world is still
+            saved tomorrow. The map has hills, pits and a sea: the camera follows your character,
+            and the sun and the torch light the ground.
+          </p>
+          <button class="primary-btn" type="button" data-close>Back to the game</button>
+        </div>
+      </div>
+
+      <div id="join" class="overlay">
+        <form id="join-form" class="modal join-modal" autocomplete="off">
+          <h1>human<span class="logo3d">3D</span></h1>
+          <p class="sub">One map. A few friends. Nothing in your hands. Now in 3D.</p>
+          <label>
+            Your name
+            <input id="join-name" maxlength="16" required placeholder="Annie" />
+          </label>
+          <label>
+            Room
+            <input id="join-room" maxlength="24" value="colonia" />
+          </label>
+          <button type="submit" id="join-btn" class="primary-btn">Enter the map</button>
+          <p id="join-error" class="err"></p>
+          <p class="hint">Send the room link to your friends so they enter the same world.</p>
+        </form>
+      </div>
+
+      <div id="loading" class="hidden"><span>Building the 3D world…</span></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,1563 @@
+/**
+ * Human3D renderer. The server stays the same as the 2D game; this file turns
+ * its tile world into a 3D scene: stepped terrain with real pits, animated
+ * water, trees, ore, buildings, players, a sun with shadows and a day/night
+ * cycle with a torch.
+ */
+import {
+  ArcRotateCamera,
+  Color3,
+  Color4,
+  DirectionalLight,
+  Effect,
+  Engine,
+  GlowLayer,
+  HemisphericLight,
+  Matrix,
+  Mesh,
+  MeshBuilder,
+  ParticleSystem,
+  Plane,
+  PointLight,
+  RawTexture,
+  Scene,
+  ShaderMaterial,
+  ShadowGenerator,
+  StandardMaterial,
+  Texture,
+  Vector2,
+  Vector3,
+  VertexData,
+} from '@babylonjs/core';
+import { SEA_LEVEL } from '../shared/constants.ts';
+import {
+  TILE_DESERT,
+  TILE_FOREST,
+  TILE_GRASS,
+  TILE_HILL,
+  TILE_ROCK,
+  TILE_SAND,
+  TILE_SNOW,
+  TILE_WATER,
+  type NodeInfo,
+} from '../shared/types.ts';
+import { dayHour } from './daylight.ts';
+import type { ClientState } from './state.ts';
+import {
+  createAvatar,
+  createDecoAssets,
+  createFlameSystem,
+  createFlameTexture,
+  createMaterials,
+  createSmokeSystem,
+  createStructure,
+  elevationY,
+  instanceMatrix,
+  type Avatar,
+  type DecoAssets,
+  type GameMats,
+  type StructureVisual,
+} from './models3d.ts';
+
+const CHUNK = 16;
+const WATER_SURFACE = 0;
+
+const TOP_PALETTE: Record<number, string[]> = {
+  [TILE_SAND]: ['#d8c08c', '#cdb282', '#ddc697', '#d2b886'],
+  [TILE_GRASS]: ['#6f8c46', '#69863f', '#76934c', '#64813b'],
+  [TILE_FOREST]: ['#526d37', '#4b6631', '#59753d', '#46602d'],
+  [TILE_HILL]: ['#7b8a4d', '#748346', '#829155', '#6d7c40'],
+  [TILE_ROCK]: ['#85847c', '#8d8c83', '#7d7c74', '#93928a'],
+  [TILE_DESERT]: ['#cfb27e', '#c7aa76', '#d5b988', '#c2a26d'],
+  [TILE_SNOW]: ['#eef4f6', '#e7eef1', '#f6fafb', '#e1e9ec'],
+  [TILE_WATER]: ['#4b665e', '#44615a', '#526d64', '#3f5a55'],
+};
+
+const WALL_PALETTE: Record<number, string> = {
+  [TILE_SAND]: '#bda578',
+  [TILE_GRASS]: '#6f573c',
+  [TILE_FOREST]: '#5e4a34',
+  [TILE_HILL]: '#6a563c',
+  [TILE_ROCK]: '#77766f',
+  [TILE_DESERT]: '#b3946a',
+  [TILE_SNOW]: '#d6e0e2',
+  [TILE_WATER]: '#3f5a55',
+};
+
+const SOIL = '#6f573c';
+
+function hashTile(x: number, y: number, salt = 0): number {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(salt, 2246822519);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function clamp(v: number, a: number, b: number): number {
+  return v < a ? a : v > b ? b : v;
+}
+
+function colorLerp(a: Color3, b: Color3, t: number): Color3 {
+  return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
+}
+
+const WATER_VERTEX = `
+precision highp float;
+attribute vec3 position;
+uniform mat4 world;
+uniform mat4 viewProjection;
+uniform float uTime;
+varying vec3 vWorld;
+void main() {
+  vec4 wp = world * vec4(position, 1.0);
+  wp.y += sin(wp.x * 0.33 + uTime * 0.85) * 0.04 + cos(wp.z * 0.41 - uTime * 0.65) * 0.035;
+  vWorld = wp.xyz;
+  gl_Position = viewProjection * wp;
+}
+`;
+
+const WATER_FRAGMENT = `
+precision highp float;
+varying vec3 vWorld;
+uniform vec3 uCamPos;
+uniform float uTime;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform float uSunUp;
+uniform vec3 uHorizon;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform vec2 uMapSize;
+uniform sampler2D uDepth;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+void main() {
+  vec2 uv = vWorld.xz / uMapSize;
+  float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+  float raw = texture2D(uDepth, clamp(uv, 0.0, 1.0)).r;
+  float depth = mix(1.0, raw, inside);
+  depth = smoothstep(0.03, 0.82, depth);
+
+  vec2 p = vWorld.xz;
+  float t = uTime;
+  vec2 slope = vec2(0.0);
+  slope += vec2(cos(p.x * 0.9 + p.y * 0.35 + t * 1.15), cos(p.y * 1.25 - p.x * 0.2 - t * 0.95)) * 0.05;
+  slope += vec2(cos(p.x * 1.7 + p.y * 1.2 + t * 1.9), cos(p.y * 2.1 - p.x * 0.8 - t * 1.6)) * 0.024;
+  slope += vec2(cos((p.x - p.y) * 3.4 + t * 2.6), cos((p.x + p.y) * 3.1 - t * 2.2)) * 0.012;
+  vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
+  vec3 V = normalize(uCamPos - vWorld);
+  float fres = pow(1.0 - clamp(dot(V, n), 0.0, 1.0), 3.0);
+
+  vec3 shallow = vec3(0.3, 0.62, 0.58);
+  vec3 deep = vec3(0.05, 0.19, 0.33);
+  vec3 col = mix(shallow, deep, pow(depth, 0.85));
+  vec3 sky = mix(uHorizon * 0.9, vec3(0.44, 0.64, 0.8), 0.28);
+  col = mix(col, sky, clamp(fres, 0.0, 1.0) * 0.62);
+
+  vec3 L = normalize(uSunDir);
+  vec3 H = normalize(L + V);
+  float spec = pow(max(dot(n, H), 0.0), 150.0);
+  col += uSunColor * spec * 1.9 * uSunUp;
+  float sparkle = pow(max(dot(reflect(-L, n), V), 0.0), 40.0);
+  col += uSunColor * sparkle * 0.35 * step(0.55, vnoise(p * 6.0 + t * 0.35)) * uSunUp;
+
+  float wob = 0.01 * sin(t * 1.6 + p.x * 2.3 + p.y * 1.7);
+  float foam = 1.0 - smoothstep(0.015, 0.1 + wob, depth);
+  foam *= 0.6 + 0.4 * sin(t * 2.1 + p.x * 3.4 - p.y * 2.6);
+  foam *= smoothstep(0.3, 0.72, vnoise(p * 3.0 + vec2(t * 0.07, -t * 0.05)));
+  col = mix(col, vec3(0.93, 0.97, 0.95), clamp(foam, 0.0, 1.0) * 0.8);
+
+  float dist = length(uCamPos - vWorld);
+  float fogF = 1.0 - exp(-pow(uFogDensity * dist, 2.0));
+  col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
+  // The sea meets the sky far away: a soft horizon keeps the ocean from
+  // turning into one flat dark sheet.
+  float horizonMix = smoothstep(35.0, 130.0, dist);
+  col = mix(col, uHorizon, horizonMix * 0.9);
+
+  float alpha = mix(0.58, 0.97, depth) + foam * 0.12;
+  gl_FragColor = vec4(col, clamp(alpha, 0.5, 0.99));
+}
+`;
+
+const SKY_VERTEX = `
+precision highp float;
+attribute vec3 position;
+uniform mat4 worldViewProjection;
+varying vec3 vDir;
+void main() {
+  vDir = position;
+  gl_Position = worldViewProjection * vec4(position, 1.0);
+}
+`;
+
+const SKY_FRAGMENT = `
+precision highp float;
+varying vec3 vDir;
+uniform vec3 uZenith;
+uniform vec3 uHorizon;
+uniform vec3 uGround;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform float uNight;
+uniform float uTime;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+void main() {
+  vec3 d = normalize(vDir);
+  float h = d.y;
+  vec3 col = mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.55));
+  col = mix(col, uGround, smoothstep(0.0, -0.07, h));
+  float band = exp(-abs(h) * 18.0);
+  col += uHorizon * band * 0.18;
+
+  float sd = max(dot(d, uSunDir), 0.0);
+  float above = smoothstep(-0.06, 0.02, uSunDir.y);
+  col += uSunColor * pow(sd, 1400.0) * 2.6 * above;
+  col += uSunColor * pow(sd, 14.0) * 0.11 * above;
+
+  float md = max(dot(d, -uSunDir), 0.0);
+  col += vec3(0.78, 0.84, 0.96) * pow(md, 2600.0) * 1.7 * uNight;
+
+  vec3 sp = floor(d * 260.0);
+  float rnd = hash21(sp.xy + sp.z * 17.0);
+  float twinkle = 0.6 + 0.4 * sin(uTime * 2.0 + rnd * 33.0);
+  float stars = step(0.9974, rnd) * smoothstep(0.02, 0.25, h) * uNight * twinkle;
+  col += vec3(0.9, 0.94, 1.0) * stars * 1.5;
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+interface ChunkRecord {
+  mesh: Mesh;
+  sig: number;
+}
+
+interface AvatarRecord {
+  avatar: Avatar;
+  pos: Vector3;
+  yaw: number;
+  phase: number;
+  lastName: string;
+  lastBoat: boolean;
+  dustAt: number;
+}
+
+interface FallPart {
+  mesh: Mesh;
+  index: number;
+  base: Matrix;
+}
+
+interface FallRecord {
+  parts: FallPart[];
+  at: number;
+  axis: Vector3;
+  pivot: Vector3;
+}
+
+interface FireRecord {
+  pos: Vector3;
+  lit: boolean;
+  flame: ParticleSystem | null;
+  smoke: ParticleSystem | null;
+  mouth: Mesh | null;
+}
+
+export class Renderer3D {
+  readonly scene: Scene;
+  readonly camera = { zoom: 1 };
+  hover: { x: number; y: number } | null = null;
+  ghost: { kind: string; x: number; y: number; valid: boolean } | null = null;
+  rotation = 0;
+  detached = false;
+
+  private engine: Engine;
+  private cam: ArcRotateCamera;
+  private state: ClientState;
+  private canvas: HTMLCanvasElement;
+  private mats: GameMats;
+  private deco: DecoAssets;
+
+  private chunks = new Map<string, ChunkRecord>();
+  private lastTerrainVer = -1;
+  private lastWorldKey = '';
+  private pickTiles = new Map<Mesh, { x: number; y: number }[]>();
+  private treeParts = new Map<number, { parts: FallPart[]; y: number }>();
+  private falls: FallRecord[] = [];
+  private cutSeen = new Set<number>();
+  private decoHoldUntil = 0;
+  private decoKey = '';
+  private decoAt = 0;
+
+  private terrainMat: StandardMaterial;
+  private water: Mesh | null = null;
+  private waterMat!: ShaderMaterial;
+  private waterSize = { w: 0, h: 0 };
+  private depthTex: Texture | null = null;
+  private lastDepthAt = 0;
+  private canvasW = 0;
+  private canvasH = 0;
+
+  private sky!: Mesh;
+  private skyMat!: ShaderMaterial;
+
+  private hemi!: HemisphericLight;
+  private sun!: DirectionalLight;
+  private moon!: DirectionalLight;
+  private shadow!: ShadowGenerator;
+  private glow!: GlowLayer;
+  private torchLight!: PointLight;
+  private fireLights: PointLight[] = [];
+
+  private avatars = new Map<string, AvatarRecord>();
+  private structures = new Map<number, StructureVisual>();
+  private fires = new Map<number, FireRecord>();
+
+  private highlight!: Mesh;
+  private hoverTile!: Mesh;
+  private ghostNode: StructureVisual | null = null;
+  private ghostKind: string | null = null;
+  private ghostValid: boolean | null = null;
+
+  private flameTex: Texture;
+  private dust: ParticleSystem;
+  private dustAt = 0;
+
+  private alphaTarget = Math.PI / 2;
+  private focusTarget = new Vector3(48, 2, 48);
+  private readonly radiusBase = 30;
+
+  constructor(canvas: HTMLCanvasElement, state: ClientState) {
+    this.canvas = canvas;
+    this.state = state;
+    this.engine = new Engine(
+      canvas,
+      true,
+      { preserveDrawingBuffer: false, stencil: true, antialias: true, powerPreference: 'high-performance' },
+      true,
+    );
+    this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, 2));
+    this.scene = new Scene(this.engine);
+    // Right-handed keeps the 3D compass aligned with the minimap: north is up
+    // and east is right on screen when the camera is not turned.
+    this.scene.useRightHandedSystem = true;
+    this.scene.clearColor = new Color4(0.62, 0.74, 0.79, 1);
+    this.scene.ambientColor = new Color3(0.42, 0.44, 0.4);
+    this.scene.fogMode = Scene.FOGMODE_EXP2;
+    this.scene.fogDensity = 0.0038;
+
+    this.mats = createMaterials(this.scene);
+    this.deco = createDecoAssets(this.scene, this.mats);
+    this.flameTex = createFlameTexture(this.scene);
+
+    this.terrainMat = new StandardMaterial('terrain', this.scene);
+    this.terrainMat.diffuseColor = new Color3(1, 1, 1);
+    this.terrainMat.specularColor = new Color3(0, 0, 0);
+    this.terrainMat.ambientColor = new Color3(1, 1, 1);
+    this.terrainMat.backFaceCulling = false;
+        this.terrainMat.ambientColor = Color3.Black();
+    // The scene has a hemisphere, a sun, a moon, a torch and three fire lights.
+    // StandardMaterial binds only four lights by default, which left the fires dark.
+    this.terrainMat.maxSimultaneousLights = 8;
+    this.cam = new ArcRotateCamera('iso', Math.PI / 2, 0.78, 30, new Vector3(48, 2, 48), this.scene);
+    this.cam.fov = 0.86;
+    this.cam.minZ = 0.4;
+    this.cam.maxZ = 700;
+    this.cam.lowerBetaLimit = 0.5;
+    this.cam.upperBetaLimit = 1.1;
+    this.cam.lowerRadiusLimit = 12;
+    this.cam.upperRadiusLimit = 90;
+    this.cam.inertia = 0;
+    this.scene.activeCamera = this.cam;
+
+    this.setupSky();
+    this.setupLights();
+    this.setupWater();
+    this.setupAux();
+
+    this.dust = this.createDustSystem();
+    this.updateDaylight(performance.now());
+    this.scene.render();
+  }
+
+  // ---------- setup ----------
+
+  private setupSky(): void {
+    Effect.ShadersStore['humanSkyVertexShader'] = SKY_VERTEX;
+    Effect.ShadersStore['humanSkyFragmentShader'] = SKY_FRAGMENT;
+    this.skyMat = new ShaderMaterial(
+      'sky-mat',
+      this.scene,
+      { vertex: 'humanSky', fragment: 'humanSky' },
+      {
+        attributes: ['position'],
+        uniforms: [
+          'worldViewProjection',
+          'uZenith',
+          'uHorizon',
+          'uGround',
+          'uSunDir',
+          'uSunColor',
+          'uNight',
+          'uTime',
+        ],
+      },
+    );
+    this.skyMat.backFaceCulling = false;
+    this.skyMat.fogEnabled = false;
+    this.sky = MeshBuilder.CreateSphere('sky', { diameter: 900, segments: 24 }, this.scene);
+    this.sky.material = this.skyMat;
+    this.sky.infiniteDistance = true;
+    this.sky.isPickable = false;
+    this.sky.alwaysSelectAsActiveMesh = true;
+    this.sky.applyFog = false;
+  }
+
+  private setupLights(): void {
+    this.hemi = new HemisphericLight('hemi', new Vector3(0.15, 1, -0.2), this.scene);
+    this.hemi.intensity = 0.55;
+    this.hemi.diffuse = Color3.FromHexString('#e8f0f4');
+    this.hemi.groundColor = Color3.FromHexString('#4c553a');
+    this.hemi.specular = Color3.Black();
+
+    this.sun = new DirectionalLight('sun', new Vector3(-0.55, -0.8, -0.35), this.scene);
+    this.sun.intensity = 1.1;
+    this.sun.diffuse = Color3.FromHexString('#fff2da');
+    this.sun.specular = Color3.FromHexString('#fff6e2');
+    this.sun.autoUpdateExtends = false;
+    this.sun.shadowFrustumSize = 52;
+    this.sun.shadowMinZ = 1;
+    this.sun.shadowMaxZ = 170;
+
+    this.shadow = new ShadowGenerator(2048, this.sun);
+    this.shadow.usePercentageCloserFiltering = true;
+    this.shadow.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
+    this.shadow.bias = 0.0012;
+    this.shadow.normalBias = 0.02;
+    this.shadow.darkness = 0.22;
+    for (const m of this.deco.all) this.shadow.addShadowCaster(m);
+
+    this.moon = new DirectionalLight('moon', new Vector3(0.4, -0.75, 0.3), this.scene);
+    this.moon.intensity = 0;
+    this.moon.diffuse = Color3.FromHexString('#93a8d8');
+    this.moon.specular = Color3.Black();
+
+    this.torchLight = new PointLight('torch-light', new Vector3(0, 4, 0), this.scene);
+    this.torchLight.intensity = 0;
+    this.torchLight.range = 11;
+    this.torchLight.diffuse = Color3.FromHexString('#ffb35c');
+    this.torchLight.specular = Color3.Black();
+
+    for (let i = 0; i < 3; i++) {
+      const l = new PointLight(`fire-light-${i}`, new Vector3(0, 2, 0), this.scene);
+      l.intensity = 0;
+      l.range = 9;
+      l.diffuse = Color3.FromHexString('#ff9b4a');
+      l.specular = Color3.Black();
+      this.fireLights.push(l);
+    }
+
+    this.glow = new GlowLayer('glow', this.scene, { mainTextureFixedSize: 512 });
+    this.glow.intensity = 0.55;
+    this.glow.blurKernelSize = 24;
+  }
+
+  private setupWater(): void {
+    Effect.ShadersStore['humanWaterVertexShader'] = WATER_VERTEX;
+    Effect.ShadersStore['humanWaterFragmentShader'] = WATER_FRAGMENT;
+    this.waterMat = new ShaderMaterial(
+      'water-mat',
+      this.scene,
+      { vertex: 'humanWater', fragment: 'humanWater' },
+      {
+        attributes: ['position'],
+        uniforms: [
+          'world',
+          'viewProjection',
+          'uTime',
+          'uCamPos',
+          'uSunDir',
+          'uSunColor',
+          'uSunUp',
+          'uHorizon',
+          'uFogColor',
+          'uFogDensity',
+          'uMapSize',
+        ],
+        samplers: ['uDepth'],
+        needAlphaBlending: true,
+      },
+    );
+    this.waterMat.backFaceCulling = false;
+    this.waterMat.forceDepthWrite = false;
+  }
+
+  private setupAux(): void {
+    const ring = MeshBuilder.CreateTorus('hover', { diameter: 1.06, thickness: 0.055, tessellation: 32 }, this.scene);
+    const ringMat = new StandardMaterial('hover-ring', this.scene);
+    ringMat.diffuseColor = Color3.Black();
+    ringMat.emissiveColor = Color3.FromHexString('#f4e6b0');
+    ringMat.disableLighting = true;
+    ringMat.alpha = 0.85;
+    ring.material = ringMat;
+    ring.isPickable = false;
+    this.highlight = ring;
+
+    const quad = MeshBuilder.CreateGround('hover-tile', { width: 0.96, height: 0.96 }, this.scene);
+    const quadMat = new StandardMaterial('hover-quad', this.scene);
+    quadMat.diffuseColor = Color3.Black();
+    quadMat.emissiveColor = Color3.FromHexString('#ffe9a8');
+    quadMat.disableLighting = true;
+    quadMat.alpha = 0.16;
+    quad.material = quadMat;
+    quad.isPickable = false;
+    this.hoverTile = quad;
+    this.highlight.setEnabled(false);
+    this.hoverTile.setEnabled(false);
+  }
+
+  private createDustSystem(): ParticleSystem {
+    const tex = this.flameTex;
+    const ps = new ParticleSystem('dust', 90, this.scene);
+    ps.particleTexture = tex;
+    ps.emitter = new Vector3(0, -100, 0);
+    ps.minEmitBox = new Vector3(-0.25, 0, -0.25);
+    ps.maxEmitBox = new Vector3(0.25, 0.1, 0.25);
+    ps.color1 = new Color4(0.55, 0.42, 0.28, 0.7);
+    ps.color2 = new Color4(0.42, 0.33, 0.24, 0.6);
+    ps.colorDead = new Color4(0.4, 0.33, 0.24, 0);
+    ps.minSize = 0.16;
+    ps.maxSize = 0.42;
+    ps.minLifeTime = 0.35;
+    ps.maxLifeTime = 0.8;
+    ps.emitRate = 0;
+    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    ps.gravity = new Vector3(0, -2.4, 0);
+    ps.direction1 = new Vector3(-0.7, 0.6, -0.7);
+    ps.direction2 = new Vector3(0.7, 1.5, 0.7);
+    ps.minEmitPower = 0.6;
+    ps.maxEmitPower = 1.8;
+    ps.updateSpeed = 0.015;
+    ps.start();
+    return ps;
+  }
+
+  // ---------- public API used by the game ----------
+
+  /** Ground height in scene units at any point of the map (bilinear). */
+  private groundAt(x: number, y: number): number {
+    const w = this.state.w;
+    const h = this.state.h;
+    if (!w || !h) return 1.5;
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const fx = x - x0;
+    const fy = y - y0;
+    const at = (tx: number, ty: number): number => {
+      const cx = clamp(tx, 0, w - 1);
+      const cy = clamp(ty, 0, h - 1);
+      return elevationY(this.state.heights[cy * w + cx] ?? SEA_LEVEL, SEA_LEVEL);
+    };
+    const a = at(x0, y0);
+    const b = at(x0 + 1, y0);
+    const c = at(x0, y0 + 1);
+    const d = at(x0 + 1, y0 + 1);
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+  }
+
+  private tileY(tx: number, ty: number): number {
+    const w = this.state.w;
+    if (tx < 0 || ty < 0 || tx >= w || ty >= this.state.h) return WATER_SURFACE;
+    return elevationY(this.state.heights[ty * w + tx] ?? SEA_LEVEL, SEA_LEVEL);
+  }
+
+  focus(x: number, y: number): void {
+    this.focusTarget.set(x, this.groundAt(x, y) + 0.9, y);
+    this.cam.target.copyFrom(this.focusTarget);
+    this.detached = false;
+  }
+
+  recenter(): void {
+    this.detached = false;
+  }
+
+  shift(_dx?: number, _dy?: number): void {
+    /* The terrain is rebuilt when the map grows; nothing to shift here. */
+  }
+
+  panBy(dx: number, dy: number): void {
+    const a = this.cam.alpha;
+    const fx = -Math.cos(a);
+    const fz = -Math.sin(a);
+    const rx = Math.sin(a);
+    const rz = -Math.cos(a);
+    const scale = this.cam.radius / 850;
+    // The land follows the cursor: the camera moves the other way.
+    this.focusTarget.x += (-rx * dx + fx * dy) * scale;
+    this.focusTarget.z += (-rz * dx + fz * dy) * scale;
+    this.focusTarget.x = clamp(this.focusTarget.x, -6, this.state.w + 6);
+    this.focusTarget.z = clamp(this.focusTarget.z, -6, this.state.h + 6);
+    this.focusTarget.y = this.groundAt(this.focusTarget.x, this.focusTarget.z) + 0.9;
+    this.detached = true;
+  }
+
+  zoomBy(delta: number): void {
+    this.camera.zoom = clamp(this.camera.zoom + delta, 0.7, 1.9);
+  }
+
+  rotate(step = 1): void {
+    this.rotation = (this.rotation + step + 4) % 4;
+    this.alphaTarget = Math.PI / 2 - this.rotation * (Math.PI / 2);
+  }
+
+  viewRotation(): number {
+    return this.rotation;
+  }
+
+  /** Screen direction (keys) back to the map axes. */
+  screenDir(x: number, y: number): { x: number; y: number } {
+    const a = this.cam.alpha;
+    const fx = -Math.cos(a);
+    const fz = -Math.sin(a);
+    const rx = Math.sin(a);
+    const rz = -Math.cos(a);
+    return { x: rx * x + fx * -y, y: rz * x + fz * -y };
+  }
+
+  private pickAt(sx: number, sy: number): { tile: { x: number; y: number } | null; ground: Vector3 | null } {
+    const ray = this.scene.createPickingRay(sx, sy, Matrix.Identity(), this.cam);
+    const info = this.scene.pickWithRay(ray, (m) => m.isPickable && m.isVisible && m.isEnabled());
+    let tile: { x: number; y: number } | null = null;
+    let ground: Vector3 | null = null;
+    if (info?.hit) {
+      const mesh = info.pickedMesh;
+      const idx = info.thinInstanceIndex;
+      const tiles = mesh ? this.pickTiles.get(mesh as Mesh) : undefined;
+      if (mesh && tiles && idx >= 0 && tiles[idx]) {
+        tile = { x: tiles[idx].x, y: tiles[idx].y };
+      }
+      if (info.pickedPoint) {
+        ground = info.pickedPoint;
+        if (!tile && mesh?.metadata?.ground) {
+          tile = { x: Math.floor(info.pickedPoint.x), y: Math.floor(info.pickedPoint.z) };
+        }
+      }
+    }
+    if (!tile) {
+      const d = ray.intersectsPlane(Plane.FromPositionAndNormal(new Vector3(0, WATER_SURFACE, 0), Vector3.Up()));
+      if (d !== null && d > 0) {
+        const p = ray.origin.add(ray.direction.scale(d));
+        ground = p;
+        tile = { x: Math.floor(p.x), y: Math.floor(p.z) };
+      }
+    }
+    return { tile, ground };
+  }
+
+  screenToTile(sx: number, sy: number): { x: number; y: number } {
+    const hit = this.pickAt(sx, sy);
+    if (hit.tile) return hit.tile;
+    return { x: 0, y: 0 };
+  }
+
+  pickTree(sx: number, sy: number): NodeInfo | null {
+    const hit = this.pickAt(sx, sy);
+    if (!hit.tile) return null;
+    const node = this.state.nodeAt(hit.tile.x, hit.tile.y);
+    return node && node.type === 'tree' && !node.gone ? node : null;
+  }
+
+  // ---------- frame ----------
+
+  draw(dt: number): void {
+    const now = performance.now();
+    if (this.canvas.clientWidth !== this.canvasW || this.canvas.clientHeight !== this.canvasH) {
+      this.canvasW = this.canvas.clientWidth;
+      this.canvasH = this.canvas.clientHeight;
+      this.engine.resize();
+    }
+    if (!this.state.w) {
+      this.scene.render();
+      return;
+    }
+
+    this.ensureTerrain(now);
+    // A cut tree must start its fall before the decoration rebuild removes it.
+    this.updateFalls(now);
+    this.ensureDecorations(now);
+    this.updateCamera(dt);
+    this.syncPlayers(dt, now);
+    this.syncStructures(now);
+    this.updateDaylight(now);
+    this.updateHoverAndGhost();
+    this.scene.render();
+  }
+
+  private ensureTerrain(now: number): void {
+    const worldKey = `${this.state.w}x${this.state.h}:${this.state.seed}:${this.state.ox},${this.state.oy}`;
+    const worldChanged = worldKey !== this.lastWorldKey;
+    if (!worldChanged && this.state.terrainVer === this.lastTerrainVer) return;
+    this.lastWorldKey = worldKey;
+    this.lastTerrainVer = this.state.terrainVer;
+
+    if (worldChanged) {
+      for (const rec of this.chunks.values()) rec.mesh.dispose();
+      this.chunks.clear();
+      this.ensureWater();
+    }
+
+    const cw = Math.ceil(this.state.w / CHUNK);
+    const ch = Math.ceil(this.state.h / CHUNK);
+    for (let cy = 0; cy < ch; cy++) {
+      for (let cx = 0; cx < cw; cx++) {
+        const key = `${cx},${cy}`;
+        const sig = this.chunkSignature(cx, cy);
+        const cur = this.chunks.get(key);
+        if (cur && cur.sig === sig) continue;
+        if (cur) cur.mesh.dispose();
+        this.chunks.set(key, { mesh: this.buildChunk(cx, cy), sig });
+      }
+    }
+    if (now - this.lastDepthAt > 180) {
+      this.lastDepthAt = now;
+      this.buildCoastTexture();
+    }
+  }
+
+  private chunkSignature(cx: number, cy: number): number {
+    const w = this.state.w;
+    const h = this.state.h;
+    const x0 = cx * CHUNK;
+    const y0 = cy * CHUNK;
+    const x1 = Math.min(x0 + CHUNK, w);
+    const y1 = Math.min(y0 + CHUNK, h);
+    let sig = 2166136261;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = y * w + x;
+        sig = Math.imul(sig ^ Math.round((this.state.heights[i] ?? 0) * 4096), 16777619);
+        sig = Math.imul(sig ^ (this.state.tiles[i] ?? 0), 16777619);
+        sig = Math.imul(sig ^ (this.state.cuts[i] ?? 0), 16777619);
+      }
+    }
+    return sig;
+  }
+
+  private tileColor(t: number, tx: number, ty: number, dug: number): Color3 {
+    const list = TOP_PALETTE[t] ?? TOP_PALETTE[TILE_GRASS];
+    const base = list[(hashTile(tx, ty, 7) * list.length) | 0];
+    let c = Color3.FromHexString(base);
+    if (dug > 0 && t !== TILE_WATER) {
+      const soil = Color3.FromHexString(SOIL);
+      const k = Math.min(0.75, 0.2 + dug * 0.15);
+      c = colorLerp(c, soil, k);
+    }
+    return c;
+  }
+
+  private buildChunk(cx: number, cy: number): Mesh {
+    const w = this.state.w;
+    const h = this.state.h;
+    const x0 = cx * CHUNK;
+    const y0 = cy * CHUNK;
+    const x1 = Math.min(x0 + CHUNK, w);
+    const y1 = Math.min(y0 + CHUNK, h);
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+
+    const push = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      cx2: number, cy2: number, cz: number,
+      dx: number, dy: number, dz: number,
+      nx: number, ny: number, nz: number,
+      c0: Color3, c1: Color3, c2: Color3, c3: Color3,
+    ): void => {
+      const base = positions.length / 3;
+      positions.push(ax, ay, az, bx, by, bz, cx2, cy2, cz, dx, dy, dz);
+      for (let i = 0; i < 4; i++) normals.push(nx, ny, nz);
+      colors.push(c0.r, c0.g, c0.b, 1, c1.r, c1.g, c1.b, 1, c2.r, c2.g, c2.b, 1, c3.r, c3.g, c3.b, 1);
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+
+    const level = (tx: number, ty: number): number | null => {
+      if (tx < 0 || ty < 0 || tx >= w || ty >= h) return null;
+      const i = ty * w + tx;
+      return elevationY(this.state.heights[i] ?? SEA_LEVEL, SEA_LEVEL);
+    };
+
+    for (let ty = y0; ty < y1; ty++) {
+      for (let tx = x0; tx < x1; tx++) {
+        const i = ty * w + tx;
+        const t = this.state.tiles[i] ?? TILE_GRASS;
+        const y = elevationY(this.state.heights[i] ?? SEA_LEVEL, SEA_LEVEL);
+        const top = this.tileColor(t, tx, ty, this.state.cuts[i] ?? 0);
+        push(
+          tx, y, ty,
+          tx, y, ty + 1,
+          tx + 1, y, ty + 1,
+          tx + 1, y, ty,
+          0, 1, 0,
+          top, top, top, top,
+        );
+
+        const wallBase = Color3.FromHexString(WALL_PALETTE[t] ?? WALL_PALETTE[TILE_GRASS]);
+        const wall = hashTile(tx, ty, 11);
+        const wallTop = wallBase.scale(0.92 + wall * 0.16);
+        const wallBottom = wallTop.scale(0.55);
+        const neighbours: [number, number, number][] = [
+          [tx + 1, ty, 0],
+          [tx - 1, ty, 1],
+          [tx, ty + 1, 2],
+          [tx, ty - 1, 3],
+        ];
+        for (const [nx, ny, side] of neighbours) {
+          let low = level(nx, ny);
+          if (low === null) low = -8;
+          else if (this.state.tiles[ny * w + nx] === TILE_WATER) low = Math.min(low, WATER_SURFACE);
+          if (y - low < 0.02) continue;
+          if (side === 0) {
+            push(
+              tx + 1, low, ty,
+              tx + 1, y, ty,
+              tx + 1, y, ty + 1,
+              tx + 1, low, ty + 1,
+              1, 0, 0,
+              wallBottom, wallTop, wallTop, wallBottom,
+            );
+          } else if (side === 1) {
+            push(
+              tx, low, ty + 1,
+              tx, y, ty + 1,
+              tx, y, ty,
+              tx, low, ty,
+              -1, 0, 0,
+              wallBottom, wallTop, wallTop, wallBottom,
+            );
+          } else if (side === 2) {
+            push(
+              tx + 1, low, ty + 1,
+              tx + 1, y, ty + 1,
+              tx, y, ty + 1,
+              tx, low, ty + 1,
+              0, 0, 1,
+              wallBottom, wallTop, wallTop, wallBottom,
+            );
+          } else {
+            push(
+              tx, low, ty,
+              tx, y, ty,
+              tx + 1, y, ty,
+              tx + 1, low, ty,
+              0, 0, -1,
+              wallBottom, wallTop, wallTop, wallBottom,
+            );
+          }
+        }
+      }
+    }
+
+    const mesh = new Mesh(`chunk-${cx}-${cy}`, this.scene);
+    const vd = new VertexData();
+    vd.positions = positions;
+    vd.indices = indices;
+    vd.normals = normals;
+    vd.colors = colors;
+    vd.applyToMesh(mesh, false);
+    mesh.material = this.terrainMat;
+    mesh.receiveShadows = true;
+    mesh.isPickable = true;
+    mesh.metadata = { ground: true };
+    mesh.freezeWorldMatrix();
+    return mesh;
+  }
+
+  private ensureWater(): void {
+    const w = this.state.w;
+    const h = this.state.h;
+    if (this.water && this.waterSize.w === w && this.waterSize.h === h) return;
+    this.water?.dispose();
+    this.water = MeshBuilder.CreateGround(
+      'water',
+      { width: w + 220, height: h + 220, subdivisions: 1 },
+      this.scene,
+    );
+    this.water.position.set(w / 2, WATER_SURFACE, h / 2);
+    this.water.material = this.waterMat;
+    this.water.isPickable = false;
+    this.water.receiveShadows = false;
+    this.waterSize = { w, h };
+    this.buildCoastTexture();
+  }
+
+  private buildCoastTexture(): void {
+    const w = this.state.w;
+    const h = this.state.h;
+    if (!w || !h) return;
+    const n = w * h;
+    const dist = new Int16Array(n).fill(-1);
+    const queue: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (this.state.tiles[i] !== TILE_WATER) {
+        dist[i] = 0;
+        queue.push(i);
+      }
+    }
+    let head = 0;
+    while (head < queue.length) {
+      const i = queue[head++];
+      const d = dist[i];
+      if (d >= 9) continue;
+      const x = i % w;
+      const y = (i / w) | 0;
+      const next: number[] = [];
+      if (x > 0) next.push(i - 1);
+      if (x < w - 1) next.push(i + 1);
+      if (y > 0) next.push(i - w);
+      if (y < h - 1) next.push(i + w);
+      for (const j of next) {
+        if (dist[j] !== -1) continue;
+        dist[j] = d + 1;
+        queue.push(j);
+      }
+    }
+    // Soften the distance field: a hard 1-tile step made the foam look like
+    // square patches instead of a line that follows the beach.
+    let field = new Float32Array(n);
+    for (let i = 0; i < n; i++) field[i] = dist[i] < 0 ? 9 : Math.min(9, dist[i]);
+    const tmp = new Float32Array(n);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          let sum = 0;
+          let count = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = x + dx;
+              const ny = y + dy;
+              if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+              sum += field[ny * w + nx];
+              count++;
+            }
+          }
+          tmp[y * w + x] = sum / count;
+        }
+      }
+      field = tmp.slice();
+    }
+    const data = new Uint8Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      const isWater = this.state.tiles[i] === TILE_WATER;
+      const d = Math.min(8, field[i]);
+      const v = isWater ? Math.round((Math.max(1, d) / 8) * 255) : 0;
+      data[i * 4] = v;
+      data[i * 4 + 1] = v;
+      data[i * 4 + 2] = v;
+      data[i * 4 + 3] = 255;
+    }
+    this.depthTex?.dispose();
+    const tex = RawTexture.CreateRGBATexture(
+      data,
+      w,
+      h,
+      this.scene,
+      false,
+      false,
+      Texture.BILINEAR_SAMPLINGMODE,
+    );
+    tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    tex.hasAlpha = false;
+    this.depthTex = tex;
+  }
+
+  // ---------- decorations ----------
+
+  private ensureDecorations(now: number): void {
+    if (now < this.decoHoldUntil) return;
+    if (now - this.decoAt < 220) return;
+    this.decoAt = now;
+    let gone = 0;
+    let ids = 0;
+    for (const node of this.state.nodes.values()) {
+      if (node.gone) gone++;
+      ids = (ids + node.id) | 0;
+    }
+    const key = `${this.state.seed}:${this.state.w}x${this.state.h}:${this.state.nodes.size}:${gone}:${ids}:${this.state.terrainVer}`;
+    if (key === this.decoKey) return;
+    this.decoKey = key;
+    this.buildDecorations();
+  }
+
+  private buildDecorations(): void {
+    const matrices = new Map<Mesh, number[]>();
+    const tiles = new Map<Mesh, { x: number; y: number }[]>();
+    const add = (mesh: Mesh, m: Matrix, tile: { x: number; y: number }): number => {
+      let arr = matrices.get(mesh);
+      if (!arr) {
+        arr = [];
+        matrices.set(mesh, arr);
+      }
+      let list = tiles.get(mesh);
+      if (!list) {
+        list = [];
+        tiles.set(mesh, list);
+      }
+      const index = arr.length / 16;
+      arr.push(...m.asArray());
+      list[index] = tile;
+      return index;
+    };
+
+    this.treeParts.clear();
+    const newFalls = new Map<number, { parts: FallPart[]; y: number }>();
+
+    for (const node of this.state.nodes.values()) {
+      const tx = node.x;
+      const ty = node.y;
+      if (tx < 0 || ty < 0 || tx >= this.state.w || ty >= this.state.h) continue;
+      const y = this.tileY(tx, ty);
+      const tile = { x: tx, y: ty };
+      const cx = tx + 0.5;
+      const cz = ty + 0.5;
+      const r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3);
+      const r2 = hashTile((node.id / 31) | 0, node.id & 0xffff, 5);
+      const yaw = r2 * Math.PI * 2;
+
+      if (node.gone) {
+        if (node.type === 'tree') {
+          add(this.deco.stump, instanceMatrix(cx, y, cz, yaw, 0.9, 0.85, 0.9), tile);
+        }
+        continue;
+      }
+
+      switch (node.type) {
+        case 'tree': {
+          const t = this.state.tiles[ty * this.state.w + tx];
+          const species = t === TILE_SAND || (t === TILE_GRASS && r < 0.12) ? 'palm' : r < 0.5 ? 'pine' : 'oak';
+          const parts: FallPart[] = [];
+          if (species === 'pine') {
+            const trunkH = 1.7 + r2 * 1.1;
+            const s = 0.85 + r * 0.3;
+            const trunkM = instanceMatrix(cx, y, cz, yaw, s, trunkH, s);
+            const ti = add(this.deco.trunk, trunkM, tile);
+            parts.push({ mesh: this.deco.trunk, index: ti, base: trunkM });
+            for (let k = 0; k < 4; k++) {
+              const layerY = y + trunkH * (0.3 + k * 0.2);
+              const w2 = (1.42 - k * 0.26) * (0.9 + r * 0.35);
+              const m = instanceMatrix(cx, layerY, cz, yaw + k * 0.4, w2, 1.05, w2);
+              const idx = add(this.deco.pineLeaf, m, tile);
+              parts.push({ mesh: this.deco.pineLeaf, index: idx, base: m });
+            }
+          } else if (species === 'oak') {
+            const trunkH = 1.35 + r2 * 0.75;
+            const s = 0.9 + r * 0.35;
+            const trunkM = instanceMatrix(cx, y, cz, yaw, s, trunkH, s);
+            const ti = add(this.deco.trunk, trunkM, tile);
+            parts.push({ mesh: this.deco.trunk, index: ti, base: trunkM });
+            const crown = 1.5 + r2 * 0.5;
+            const m1 = instanceMatrix(cx, y + trunkH + crown * 0.22, cz, yaw, crown, crown * 0.9, crown);
+            const i1 = add(this.deco.oakLeaf, m1, tile);
+            parts.push({ mesh: this.deco.oakLeaf, index: i1, base: m1 });
+            const m2 = instanceMatrix(
+              cx + Math.cos(yaw) * crown * 0.32,
+              y + trunkH + crown * 0.4,
+              cz + Math.sin(yaw) * crown * 0.32,
+              yaw + 1.2,
+              crown * 0.62,
+              crown * 0.55,
+              crown * 0.62,
+            );
+            const i2 = add(this.deco.oakLeaf, m2, tile);
+            parts.push({ mesh: this.deco.oakLeaf, index: i2, base: m2 });
+          } else {
+            const trunkH = 2.1 + r2 * 0.8;
+            const tilt = (r - 0.5) * 0.3;
+            const trunkM = instanceMatrix(cx, y, cz, yaw, 0.62, trunkH, 0.62, 0, tilt);
+            const ti = add(this.deco.trunk, trunkM, tile);
+            parts.push({ mesh: this.deco.trunk, index: ti, base: trunkM });
+            const crownY = y + trunkH * 0.97;
+            const crownX = cx - Math.sin(tilt) * trunkH;
+            for (let k = 0; k < 9; k++) {
+              const a = yaw + (k / 9) * Math.PI * 2;
+              const len = 1.15 + ((k * 7) % 5) * 0.09 + r2 * 0.2;
+              const m = instanceMatrix(crownX, crownY, cz, a, len, 1, 1, 0, -0.3 - (k % 3) * 0.12);
+              const idx = add(this.deco.frond, m, tile);
+              parts.push({ mesh: this.deco.frond, index: idx, base: m });
+            }
+            for (let k = 0; k < 3; k++) {
+              const a = yaw + (k / 3) * Math.PI * 2;
+              add(
+                this.deco.coconut,
+                instanceMatrix(crownX + Math.cos(a) * 0.16, crownY - 0.12, cz + Math.sin(a) * 0.16, a, 1, 1, 1),
+                tile,
+              );
+            }
+          }
+          if (parts.length) newFalls.set(node.id, { parts, y });
+          break;
+        }
+        case 'stone':
+        case 'coal':
+        case 'copper':
+        case 'iron': {
+          const mesh =
+            node.type === 'stone'
+              ? this.deco.stone
+              : node.type === 'coal'
+                ? this.deco.coal
+                : node.type === 'copper'
+                  ? this.deco.copper
+                  : this.deco.iron;
+          const s = (node.type === 'stone' ? 0.5 : 0.62) + r * 0.4;
+          add(mesh, instanceMatrix(cx, y, cz, yaw, s * 1.15, s * 0.9, s * 1.15), tile);
+          break;
+        }
+        case 'stick':
+          add(this.deco.sticks, instanceMatrix(cx, y, cz, yaw, 1, 1, 1), tile);
+          break;
+        case 'fiber':
+          add(this.deco.fiber, instanceMatrix(cx, y, cz, yaw, 1.1, 1, 1.1), tile);
+          break;
+        case 'clay':
+          add(this.deco.clay, instanceMatrix(cx, y, cz, yaw, 1, 1, 1), tile);
+          break;
+        default:
+          break;
+      }
+    }
+
+    for (const mesh of this.deco.all) {
+      const arr = matrices.get(mesh);
+      mesh.thinInstanceCount = 0;
+      if (arr && arr.length >= 16) {
+        mesh.thinInstanceSetBuffer('matrix', new Float32Array(arr), 16, true);
+        mesh.thinInstanceRefreshBoundingInfo(false);
+        mesh.isPickable = true;
+        this.pickTiles.set(mesh, tiles.get(mesh) ?? []);
+      } else {
+        this.pickTiles.set(mesh, []);
+      }
+    }
+    this.treeParts = newFalls;
+  }
+
+  // ---------- players ----------
+
+  private syncPlayers(dt: number, now: number): void {
+    const seen = new Set<string>();
+    for (const p of this.state.players.values()) {
+      seen.add(p.id);
+      let rec = this.avatars.get(p.id);
+      if (!rec) {
+        const avatar = createAvatar(this.scene, p.name, p.color, this.mats);
+        for (const m of avatar.root.getChildMeshes()) {
+          if (m.name !== 'label') this.shadow.addShadowCaster(m);
+        }
+        const torchFlame = avatar.root.getChildMeshes().find((m) => m.name === 'torch-flame');
+        if (torchFlame) this.glow.addIncludedOnlyMesh(torchFlame as Mesh);
+        rec = {
+          avatar,
+          pos: new Vector3(p.x, this.groundAt(p.x, p.y), p.y),
+          yaw: Math.atan2(p.dx, p.dy),
+          phase: 0,
+          lastName: p.name,
+          lastBoat: p.boat,
+          dustAt: 0,
+        };
+        this.avatars.set(p.id, rec);
+      }
+      if (p.name !== rec.lastName) {
+        rec.avatar.setName(p.name);
+        rec.lastName = p.name;
+      }
+      if (p.boat !== rec.lastBoat) {
+        rec.avatar.setBoat(p.boat);
+        rec.lastBoat = p.boat;
+      }
+
+      const target = new Vector3(
+        p.x,
+        p.boat ? WATER_SURFACE + 0.04 : this.groundAt(p.x, p.y),
+        p.y,
+      );
+      if (Vector3.Distance(rec.pos, target) > 4) rec.pos.copyFrom(target);
+      else rec.pos = Vector3.Lerp(rec.pos, target, Math.min(1, dt * 12));
+      rec.avatar.root.position.copyFrom(rec.pos);
+
+      if (p.moving) {
+        const want = Math.atan2(p.dx, p.dy);
+        let diff = want - rec.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        rec.yaw += diff * Math.min(1, dt * 10);
+        rec.phase += dt * 10.5;
+      } else {
+        rec.phase += dt * 2.2;
+      }
+      rec.avatar.root.rotation.y = rec.yaw;
+
+      const swing = p.moving ? Math.sin(rec.phase) * 0.7 : Math.sin(rec.phase) * 0.04;
+      rec.avatar.legL.rotation.x = swing;
+      rec.avatar.legR.rotation.x = -swing;
+
+      let armBase = p.moving ? -swing * 0.8 : 0;
+      let armSwing = 0;
+      if (p.act) {
+        if (p.act.kind === 'dig') {
+          armSwing = Math.sin(now * 0.02) * 1.1 - 0.5;
+          if (now - rec.dustAt > 240 && p.act.x !== undefined && p.act.y !== undefined) {
+            rec.dustAt = now;
+            this.emitDust(p.act.x + 0.5, this.tileY(p.act.x, p.act.y) + 0.15, p.act.y + 0.5, p.id === this.state.youId ? 9 : 4);
+          }
+        } else {
+          armSwing = Math.sin(now * 0.012) * 1.0 - 0.3;
+        }
+      }
+      rec.avatar.armR.rotation.x = armSwing || armBase;
+      rec.avatar.armL.rotation.x = -armBase * 0.9;
+
+      const bob = p.moving ? Math.abs(Math.sin(rec.phase)) * 0.04 : 0;
+      rec.avatar.root.position.y = rec.pos.y + bob;
+
+      if (p.boat) {
+        rec.avatar.root.rotation.z = Math.sin(now * 0.002 + p.x) * 0.03;
+      } else {
+        rec.avatar.root.rotation.z = 0;
+      }
+    }
+
+    for (const [id, rec] of this.avatars) {
+      if (seen.has(id)) continue;
+      for (const m of rec.avatar.root.getChildMeshes()) {
+        this.shadow.removeShadowCaster(m);
+        m.dispose();
+      }
+      rec.avatar.root.dispose();
+      this.avatars.delete(id);
+    }
+
+    // Torch of the local player: it lights the ground at night.
+    const you = this.state.you();
+    const local = you ? this.avatars.get(you.id) : null;
+    if (local) {
+      const night = this.nightAt(now);
+      const on = night > 0.2;
+      local.avatar.torch.setEnabled(on);
+      const flicker = 0.85 + Math.sin(now * 0.013) * 0.08 + Math.sin(now * 0.031) * 0.05;
+      this.torchLight.intensity = on ? night * 3.1 * flicker : 0;
+      this.torchLight.position.set(
+        local.pos.x + Math.cos(local.yaw) * 0.2,
+        local.pos.y + 1.9,
+        local.pos.z + Math.sin(local.yaw) * 0.2,
+      );
+    } else {
+      this.torchLight.intensity = 0;
+    }
+  }
+
+  private emitDust(x: number, y: number, z: number, count: number): void {
+    if (performance.now() - this.dustAt < 90) return;
+    this.dustAt = performance.now();
+    this.dust.emitter = new Vector3(x, y, z);
+    this.dust.manualEmitCount = count;
+  }
+
+  private nightAt(now: number): number {
+    const hour = dayHour(now);
+    const elev = Math.sin(((hour - 6) / 12) * Math.PI);
+    return clamp(-elev / 0.45, 0, 1);
+  }
+
+  // ---------- structures ----------
+
+  private syncStructures(now: number): void {
+    const seen = new Set<number>();
+    for (const st of this.state.structures.values()) {
+      seen.add(st.id);
+      let node = this.structures.get(st.id);
+      const y = this.tileY(st.x, st.y);
+      if (!node) {
+        node = createStructure(this.scene, st.kind, this.mats);
+        node.position.set(st.x + 0.5, y, st.y + 0.5);
+        for (const m of node.getChildMeshes()) {
+          if (m.name !== 'cf-flame' && m.name !== 'cf-core' && m.name !== 'fu-glow') {
+            this.shadow.addShadowCaster(m);
+          }
+        }
+        this.structures.set(st.id, node);
+        if (st.kind === 'campfire' || st.kind === 'furnace') {
+          const base = new Vector3(st.x + 0.5, y + (st.kind === 'campfire' ? 0.32 : 1.5), st.y + 0.5);
+          const flame = createFlameSystem(this.scene, this.flameTex, base, st.kind === 'campfire' ? 60 : 34, st.kind === 'campfire' ? 1 : 0.7);
+          const smoke = createSmokeSystem(this.scene, this.flameTex, base.add(new Vector3(0, 0.5, 0)));
+          this.fires.set(st.id, { pos: node.position.clone(), lit: true, flame, smoke, mouth: null });
+          const fireMesh = node.metadata?.fire ?? null;
+          if (fireMesh) this.glow.addIncludedOnlyMesh(fireMesh);
+          for (const m of node.getChildMeshes()) {
+            if (m.name === 'cf-core' || m.name === 'fu-glow') this.glow.addIncludedOnlyMesh(m as Mesh);
+          }
+          const mouth = node.metadata?.mouth ?? null;
+          if (mouth) {
+            this.glow.addIncludedOnlyMesh(mouth);
+            const fire = this.fires.get(st.id);
+            if (fire) fire.mouth = mouth;
+          }
+        }
+      } else {
+        if (Math.abs(node.position.x - (st.x + 0.5)) > 1e-3 || Math.abs(node.position.z - (st.y + 0.5)) > 1e-3 || Math.abs(node.position.y - y) > 1e-3) {
+          node.position.set(st.x + 0.5, y, st.y + 0.5);
+          const fire = this.fires.get(st.id);
+          if (fire) {
+            fire.pos.copyFrom(node.position);
+            const base =
+              st.kind === 'campfire'
+                ? node.position.add(new Vector3(0, 0.32, 0))
+                : node.position.add(new Vector3(0, 1.5, 0));
+            if (fire.flame) fire.flame.emitter = base;
+            if (fire.smoke) fire.smoke.emitter = base.add(new Vector3(0, 0.5, 0));
+          }
+        }
+      }
+
+      const fire = this.fires.get(st.id);
+      if (fire) {
+        const lit = st.kind === 'campfire' ? true : !!(st.furnace && st.furnace.input && st.furnace.fuel);
+        if (lit !== fire.lit) {
+          fire.lit = lit;
+          if (lit) {
+            fire.flame?.start();
+            fire.smoke?.start();
+          } else {
+            fire.flame?.stop();
+            fire.smoke?.stop();
+          }
+          fire.mouth?.setEnabled(lit);
+        }
+      }
+
+      if (st.kind === 'campfire') {
+        const pulse = 0.85 + Math.sin(now * 0.011 + st.id) * 0.15;
+        node.metadata?.fire?.scaling.set(pulse, pulse, pulse);
+      }
+    }
+
+    for (const [id, node] of this.structures) {
+      if (seen.has(id)) continue;
+      for (const m of node.getChildMeshes()) {
+        this.shadow.removeShadowCaster(m);
+        m.dispose();
+      }
+      node.dispose();
+      this.structures.delete(id);
+      const fire = this.fires.get(id);
+      fire?.flame?.dispose();
+      fire?.smoke?.dispose();
+      this.fires.delete(id);
+    }
+
+    // Pool of warm lights: only the closest three fires light the scene.
+    const lit = [...this.fires.values()].filter((f) => f.lit);
+    const origin = this.cam.target;
+    lit.sort((a, b) => Vector3.DistanceSquared(a.pos, origin) - Vector3.DistanceSquared(b.pos, origin));
+    for (let i = 0; i < this.fireLights.length; i++) {
+      const light = this.fireLights[i];
+      const f = lit[i];
+      if (!f) {
+        light.intensity = 0;
+        continue;
+      }
+      const flicker = 0.75 + Math.sin(now * 0.014 + i * 2.1) * 0.16 + Math.sin(now * 0.043 + i) * 0.06;
+      light.position.set(f.pos.x, f.pos.y + 0.7, f.pos.z);
+      light.intensity = 2.1 * flicker;
+    }
+  }
+
+  // ---------- hover and ghost ----------
+
+  private updateHoverAndGhost(): void {
+    const hover = this.hover;
+    if (hover) {
+      const y = this.tileY(hover.x, hover.y);
+      this.highlight.position.set(hover.x + 0.5, y + 0.08, hover.y + 0.5);
+      this.hoverTile.position.set(hover.x + 0.5, y + 0.04, hover.y + 0.5);
+      this.highlight.setEnabled(true);
+      this.hoverTile.setEnabled(true);
+    } else {
+      this.highlight.setEnabled(false);
+      this.hoverTile.setEnabled(false);
+    }
+
+    const g = this.ghost;
+    if (!g) {
+      if (this.ghostNode) {
+        this.ghostNode.dispose();
+        this.ghostNode = null;
+        this.ghostKind = null;
+        this.ghostValid = null;
+      }
+      return;
+    }
+    if (!this.ghostNode || this.ghostKind !== g.kind) {
+      this.ghostNode?.dispose();
+      this.ghostNode = createStructure(this.scene, g.kind, this.mats, 'valid');
+      this.ghostKind = g.kind;
+      this.ghostValid = null;
+    }
+    if (this.ghostValid !== g.valid) {
+      this.ghostValid = g.valid;
+      const m = g.valid ? this.mats.ghostOk : this.mats.ghostBad;
+      this.ghostNode.getChildMeshes().forEach((mesh) => (mesh.material = m));
+    }
+    this.ghostNode.position.set(g.x + 0.5, this.tileY(g.x, g.y), g.y + 0.5);
+  }
+
+  // ---------- tree falls ----------
+
+  private updateFalls(now: number): void {
+    for (const cut of this.state.treeCuts) {
+      if (this.cutSeen.has(cut.id)) continue;
+      this.cutSeen.add(cut.id);
+      const record = this.treeParts.get(cut.id);
+      if (!record) continue;
+      const a = hashTile(cut.x, cut.y, 91) * Math.PI * 2;
+      this.falls.push({
+        parts: record.parts,
+        at: cut.at,
+        axis: new Vector3(Math.cos(a), 0, Math.sin(a)),
+        pivot: new Vector3(cut.x + 0.5, record.y, cut.y + 0.5),
+      });
+      this.decoHoldUntil = cut.at + 1000;
+      this.treeParts.delete(cut.id);
+    }
+
+    if (!this.falls.length) return;
+    const keep: FallRecord[] = [];
+    for (const fall of this.falls) {
+      const t = (now - fall.at) / 620;
+      if (t >= 1) {
+        const gone = Matrix.Scaling(0.0001, 0.0001, 0.0001).multiply(Matrix.Translation(0, -300, 0));
+        for (const part of fall.parts) part.mesh.thinInstanceSetMatrixAt(part.index, gone, true);
+        continue;
+      }
+      const ease = t * t * (3 - 2 * t);
+      const rot = Matrix.RotationAxis(fall.axis, ease * 1.45);
+      const toPivot = Matrix.Translation(-fall.pivot.x, -fall.pivot.y, -fall.pivot.z);
+      const fromPivot = Matrix.Translation(fall.pivot.x, fall.pivot.y, fall.pivot.z);
+      for (const part of fall.parts) {
+        const m = part.base.multiply(toPivot).multiply(rot).multiply(fromPivot);
+        part.mesh.thinInstanceSetMatrixAt(part.index, m, true);
+      }
+      keep.push(fall);
+    }
+    this.falls = keep;
+  }
+
+  // ---------- camera, light, water ----------
+
+  private updateCamera(dt: number): void {
+    const zoomTarget = clamp(this.camera.zoom, 0.7, 1.9);
+    const radius = clamp(this.radiusBase / zoomTarget, 10, 90);
+    this.cam.radius += (radius - this.cam.radius) * Math.min(1, dt * 8);
+    let diff = this.alphaTarget - this.cam.alpha;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    this.cam.alpha += diff * Math.min(1, dt * 7);
+
+    const you = this.state.you();
+    if (you && !this.detached) {
+      const y = you.boat ? WATER_SURFACE + 0.9 : this.groundAt(you.x, you.y) + 0.9;
+      this.focusTarget.set(you.x, y, you.y);
+    }
+    const k = Math.min(1, dt * 8);
+    this.cam.target.x += (this.focusTarget.x - this.cam.target.x) * k;
+    this.cam.target.y += (this.focusTarget.y - this.cam.target.y) * k;
+    this.cam.target.z += (this.focusTarget.z - this.cam.target.z) * k;
+  }
+
+  private updateDaylight(now: number): void {
+    const hour = dayHour(now);
+    const ang = ((hour - 6) / 12) * Math.PI;
+    const elev = Math.sin(ang);
+    const night = clamp(-elev / 0.45, 0, 1);
+    const gold = clamp(1 - Math.abs(elev) / 0.5, 0, 1);
+    const dayF = 1 - night;
+    const sunUp = clamp(elev * 3, 0, 1);
+
+    const sunDir = new Vector3(
+      Math.cos(ang) * 0.85,
+      Math.max(-0.35, elev),
+      0.45,
+    ).normalize();
+
+    const zenith = colorLerp(Color3.FromHexString('#0a1322'), Color3.FromHexString('#5fa6d6'), dayF);
+    const horizon = colorLerp(Color3.FromHexString('#122032'), Color3.FromHexString('#d6e4dc'), dayF);
+    const warmHorizon = colorLerp(horizon, Color3.FromHexString('#f1ad73'), gold * (1 - night) * 0.9);
+    const ground = colorLerp(Color3.FromHexString('#0a0f12'), Color3.FromHexString('#47513c'), dayF);
+    const sunCol = colorLerp(Color3.FromHexString('#ffb066'), Color3.FromHexString('#fff3dc'), 1 - gold);
+    const fog = colorLerp(horizon.scale(0.55), warmHorizon.scale(0.92), 0.6);
+
+    this.scene.clearColor = new Color4(fog.r, fog.g, fog.b, 1);
+    this.scene.fogColor = fog;
+    this.scene.fogDensity = 0.0032 + night * 0.0016;
+    this.scene.ambientColor = colorLerp(new Color3(0.12, 0.14, 0.2), new Color3(0.5, 0.5, 0.44), dayF);
+
+    this.sun.direction = sunDir.negate();
+    this.sun.position = this.cam.target.add(sunDir.scale(70));
+    this.sun.intensity = sunUp * 1.65;
+    this.sun.diffuse = sunCol;
+    this.sun.specular = sunCol;
+    this.moon.direction = sunDir;
+    this.moon.intensity = night * 0.35;
+    this.hemi.intensity = 0.16 + dayF * 0.28;
+    this.hemi.diffuse = colorLerp(Color3.FromHexString('#26344c'), Color3.FromHexString('#cfe0e2'), dayF);
+    this.hemi.groundColor = ground.scale(0.45);
+    this.glow.intensity = 0.5 + night * 0.55;
+
+    this.skyMat.setVector3('uZenith', new Vector3(zenith.r, zenith.g, zenith.b));
+    this.skyMat.setVector3('uHorizon', new Vector3(warmHorizon.r, warmHorizon.g, warmHorizon.b));
+    this.skyMat.setVector3('uGround', new Vector3(ground.r, ground.g, ground.b));
+    this.skyMat.setVector3('uSunDir', new Vector3(sunDir.x, sunDir.y, sunDir.z));
+    this.skyMat.setVector3('uSunColor', new Vector3(sunCol.r, sunCol.g, sunCol.b));
+    this.skyMat.setFloat('uNight', night);
+    this.skyMat.setFloat('uTime', now * 0.001);
+
+    if (this.water && this.depthTex) {
+      this.waterMat.setMatrix('world', this.water.getWorldMatrix());
+      this.waterMat.setMatrix('viewProjection', this.scene.getTransformMatrix());
+      this.waterMat.setFloat('uTime', now * 0.001);
+      this.waterMat.setVector3('uCamPos', this.cam.position);
+      this.waterMat.setVector3('uSunDir', new Vector3(sunDir.x, sunDir.y, sunDir.z));
+      this.waterMat.setVector3('uSunColor', new Vector3(sunCol.r, sunCol.g, sunCol.b));
+      this.waterMat.setFloat('uSunUp', sunUp);
+      this.waterMat.setVector3('uHorizon', new Vector3(warmHorizon.r, warmHorizon.g, warmHorizon.b));
+      this.waterMat.setVector3('uFogColor', new Vector3(fog.r, fog.g, fog.b));
+      this.waterMat.setFloat('uFogDensity', this.scene.fogDensity);
+      this.waterMat.setVector2('uMapSize', new Vector2(this.state.w, this.state.h));
+      this.waterMat.setTexture('uDepth', this.depthTex);
+    }
+  }
+}

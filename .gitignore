@@ -1,0 +1,8 @@
+node_modules/
+dist/
+data/
+.freebuff/
+*.local
+.DS_Store
+.env
+.env.*
