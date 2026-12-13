@@ -39,6 +39,7 @@ import {
   TICK_MS,
   WATER_FLOAT_Y,
 } from '../shared/constants.ts';
+import { GROUND_TOL, bufferedJump } from '../shared/jump.ts';
 import { cornerY, elevationY, groundY } from '../shared/terrain.ts';
 import {
   TILE_DESERT,
@@ -368,6 +369,8 @@ export class Renderer3D {
   private localAlt = 0;
   private localVz = 0;
   private localAir = false;
+  /** Time of the last Space press, kept for a landing that comes soon. */
+  private jumpAt = 0;
   /** Soil blocks drawn as solid boxes on their tiles. */
   private mounds: Mesh | null = null;
 
@@ -796,17 +799,29 @@ export class Renderer3D {
     this.cam.beta = clamp(this.cam.beta - dy * sens, 0.3, 2.8);
   }
 
-  /** Space: the local body leaves the ground at once; the server runs the same jump. */
+  /** Space: the local body jumps at once; the server runs the same jump. */
   jump(): void {
-    if (this.localAir) return;
     const you = this.state.you();
     if (!you || you.boat) return;
-    const local = this.avatars.get(you.id);
-    const x = local ? local.pos.x : you.x;
-    const y = local ? local.pos.z : you.y;
-    this.localAlt = this.surfaceY(x, y, false);
+    const now = performance.now();
+    this.jumpAt = now;
+    if (this.tryJump()) this.jumpAt = 0;
+  }
+
+  /**
+   * Starts the local rise only for the plain jump from the ground, where the
+   * server agrees at once. The server runs the edge grace and the buffer; a
+   * local guess there could show a jump that did not happen.
+   */
+  private tryJump(): boolean {
+    const you = this.state.you();
+    if (!you || you.boat || this.localAir) return false;
+    const surface = this.surfaceY(you.x, you.y, false);
+    if (you.alt > surface + GROUND_TOL) return false;
+    this.localAlt = surface;
     this.localVz = JUMP_SPEED;
     this.localAir = true;
+    return true;
   }
 
   /**
@@ -1524,8 +1539,14 @@ export class Renderer3D {
           const surface = this.surfaceY(rec.pos.x, rec.pos.z, p.boat);
           if (this.localAlt <= surface) {
             this.localAlt = surface;
-            this.localAir = false;
-            this.localVz = 0;
+            if (bufferedJump(this.jumpAt, now)) {
+              // Space came a moment before the landing: rise again at once.
+              this.jumpAt = 0;
+              this.localVz = JUMP_SPEED;
+            } else {
+              this.localAir = false;
+              this.localVz = 0;
+            }
           }
           rec.pos.y = this.localAlt;
         } else {

@@ -59,6 +59,10 @@ export const GRAVITY = 22;
 export const JUMP_SPEED = 8.1;
 /** Rise a walking body climbs without a jump. A soil block is higher than this. */
 export const STEP_UP = 0.4;
+/** A Space press this far before the landing still starts the next jump. */
+export const JUMP_BUFFER_MS = 150;
+/** After the feet walk off a block, Space still jumps for this long. */
+export const COYOTE_MS = 120;
 /** Deck height of the boat above the sea surface. */
 export const BOAT_Y = 0.04;
 /** A body in deep water floats with the feet this far below the surface. */

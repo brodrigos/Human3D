@@ -55,6 +55,7 @@ import {
   type WelcomeMsg,
   type WorldMsg,
 } from '../shared/types.ts';
+import { bufferedJump, jumpCase } from '../shared/jump.ts';
 import { elevationY, groundY } from '../shared/terrain.ts';
 import { generateWorld, type World } from '../shared/worldgen.ts';
 
@@ -119,6 +120,10 @@ export interface SP {
   alt: number;
   /** Upward speed while the body is in the air; 0 on the ground. */
   vz: number;
+  /** Time of the last Space press, kept for a landing that comes soon. */
+  jumpAt: number;
+  /** Time the feet last stood on a surface, for the jump grace after an edge. */
+  groundAt: number;
   inv: Inventory;
   dirtyInv: boolean;
   lastChat: number;
@@ -492,6 +497,8 @@ export class Room {
       sprint: false,
       alt: this.playerSurface(x, y, boat),
       vz: 0,
+      jumpAt: 0,
+      groundAt: 0,
       inv: saved ? { ...saved.inv } : {},
       dirtyInv: true,
       lastChat: 0,
@@ -700,14 +707,23 @@ export class Room {
   }
 
   /**
-   * A real jump: the feet leave the ground, gravity pulls the body down and
-   * it lands on the surface below, which can be the top of a soil block.
+   * A jump request. It starts at once on the ground. A press just before the
+   * landing is kept and used at the landing, and a press just after a block
+   * edge still jumps (coyote time).
    */
   jump(p: SP): void {
     if (p.boat) return;
-    if (p.vz !== 0) return;
-    if (p.alt > this.playerSurface(p.x, p.y, false) + 0.05) return;
+    const now = Date.now();
+    p.jumpAt = now;
+    if (this.tryJump(p, now)) p.jumpAt = 0;
+  }
+
+  /** True when the jump starts now: on the ground, or in the short edge grace. */
+  private tryJump(p: SP, now: number): boolean {
+    const surface = this.playerSurface(p.x, p.y, false);
+    if (jumpCase(p.alt, p.vz, surface, p.groundAt, now) === 'hold') return false;
     p.vz = JUMP_SPEED;
+    return true;
   }
 
   /** Gets in or out of the boat. The boat stays in the inventory: it is not lost in the water. */
@@ -1293,7 +1309,7 @@ export class Room {
       if (p.dig) this.tickDig(p, dt);
       else if (p.job) this.tickJob(p, dt);
       else this.tickIntent(p, dt);
-      this.tickVertical(p, dt);
+      this.tickVertical(p, dt, now);
     }
     this.maybeGrow();
     for (const n of this.nodes.values()) {
@@ -1392,7 +1408,7 @@ export class Room {
    * Vertical movement: the feet follow the ground while walking, leave it on a
    * jump and land on the first surface below, including a soil block top.
    */
-  private tickVertical(p: SP, dt: number): void {
+  private tickVertical(p: SP, dt: number, now: number): void {
     if (p.boat) {
       p.alt = BOAT_Y;
       p.vz = 0;
@@ -1400,16 +1416,27 @@ export class Room {
     }
     const surface = this.playerSurface(p.x, p.y, false);
     if (p.vz <= 0 && p.alt <= surface + 0.02) {
-      p.alt = surface;
-      p.vz = 0;
+      this.stand(p, surface, now);
       return;
     }
     p.vz -= GRAVITY * dt;
     p.alt += p.vz * dt;
-    if (p.alt <= surface) {
-      p.alt = surface;
+    if (p.alt <= surface) this.stand(p, surface, now);
+  }
+
+  /**
+   * The feet touch a surface. A press kept in the buffer starts the next jump
+   * at once, so Space just before the landing is not lost.
+   */
+  private stand(p: SP, surface: number, now: number): void {
+    p.alt = surface;
+    p.groundAt = now;
+    if (!bufferedJump(p.jumpAt, now)) {
       p.vz = 0;
+      return;
     }
+    p.jumpAt = 0;
+    p.vz = JUMP_SPEED;
   }
 
   /** A soil block is solid: a body only enters it from above. */

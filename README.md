@@ -101,7 +101,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 | --- | --- |
 | `W A S D` or arrows | Walk (up goes up the screen, also after a view turn) |
 | Hold `Shift` | Run |
-| `Space` | Jump · the body lands on the surface below, also on a soil block |
+| `Space` | Jump · the body lands on the surface below, also on a soil block; a press just before the landing, or just after a block edge, still jumps |
 | Left click | Gather resource · use building |
 | Wheel | Zoom the 3D camera |
 | Middle drag | Move the view over the land (walk to come back) |
@@ -205,6 +205,7 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 ## Versions
 
+- **v0.4.1** — a more responsive jump: a Space press a moment before the landing starts the next jump at the landing, and a press just after you walk off a block edge still jumps.
 - **v0.4.0** — a real jump: the body rises, falls with gravity and lands on top of a soil block. Soil blocks are solid boxes now; walking into a taller block stops you, and digging the block under your feet makes you fall. The client and the server share the same ground math.
 - **v0.3.0** — keyboard-only movement with `Shift` to run and `Space` to jump, a smoother first-person camera and `P` to switch views in both directions, the crosshair as the selection in first person, swimming into the water, digging the sea floor, stackable soil blocks of one height, and trees at least 3× taller than before.
 - **v0.2.0** — smooth terrain with slopes instead of tile walls, a first-person camera with mouse look and a camera button, tree hover names by species (Pine, Oak, Palm), and the CC0 3D Valley models for the environment.

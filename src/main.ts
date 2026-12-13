@@ -161,7 +161,7 @@ class Game implements GameRef {
     return this.renderer.firstPerson;
   }
 
-  /** Space: a short hop for the local player. */
+  /** Space: jump. A press just before the landing still counts. */
   private jump(): void {
     if (!this.joined) return;
     if (this.state.you()?.boat) return;
