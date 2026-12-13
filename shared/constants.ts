@@ -23,23 +23,23 @@ export const SEA_LEVEL = 0.30;
 /** How many pixels of height each 0.1 of relief casts on the Y axis. */
 export const HEIGHT_PX = 330;
 
-/** How much the ground drops with each dig cut. */
+/** How much the ground drops with each dig cut. It is also the height of one soil block. */
 export const DIG_STEP = 0.07;
-/** How much each cut drops after the third: a deep pit does not sink the map. */
-export const DIG_STEP_DEEP = 0.045;
 /** Maximum cuts on the same tile. */
 export const MAX_CUT = 10;
-/** Maximum dirt layers piled above the original ground (negative cuts). */
-export const MAX_MOUND = 2;
-/** The ground rises this much for each layer of a placed dirt block. */
-export const MOUND_LIFT = 0.05;
+/**
+ * Safety floor for a corrupted save. Gameplay does not use it as a height
+ * limit: a player can stack soil while they have soil in the inventory.
+ */
+export const MIN_MOUND = -4096;
+/** The ground rises this much for each placed soil layer. Same as a dig cut. */
+export const MOUND_LIFT = DIG_STEP;
 
-/** How much the ground drops with `cuts` cuts (0 = original ground, < 0 = a dirt pile). */
+/** How much the ground drops with `cuts` cuts (0 = original ground, < 0 = soil blocks). */
 export function digDepth(cuts: number): number {
   const c = Math.floor(cuts);
-  if (c < 0) return Math.max(c, -MAX_MOUND) * DIG_STEP;
-  const k = Math.min(c, MAX_CUT);
-  return Math.min(k, 3) * DIG_STEP + Math.max(0, k - 3) * DIG_STEP_DEEP;
+  if (c < 0) return c * MOUND_LIFT;
+  return Math.min(c, MAX_CUT) * DIG_STEP;
 }
 
 /** Ground height after `cuts` cuts. */
@@ -49,6 +49,12 @@ export function digHeight(base: number, cuts: number): number {
 
 /** Character speed in tiles per second. */
 export const PLAYER_SPEED = 3.6;
+/** Speed multiplier while Shift is held. */
+export const PLAYER_RUN_SPEED = 1.75;
+/** Length of a jump, in milliseconds. */
+export const JUMP_MS = 650;
+/** Peak height of a jump, in world units. */
+export const JUMP_HEIGHT = 1.15;
 /** Distance (in tiles) to start gathering. */
 export const GATHER_RANGE = 1.7;
 /** Distance (in tiles) to open a chest / furnace / workbench. */

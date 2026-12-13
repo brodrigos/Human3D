@@ -52,6 +52,10 @@ export interface PlayerInfo {
   moving: boolean;
   /** In the boat: it only moves on water. */
   boat: boolean;
+  /** Running with Shift. */
+  running?: boolean;
+  /** Milliseconds since the jump started; absent when the player is on the ground. */
+  jump?: number;
   act: ActInfo | null;
 }
 
@@ -153,8 +157,8 @@ export type ServerMsg = WelcomeMsg | TickMsg | ChatOut | ToastMsg;
 
 export type ClientMsg =
   | { t: 'join'; room: string; name: string; token: string }
-  | { t: 'move'; dx: number; dy: number }
-  | { t: 'goto'; x: number; y: number }
+  | { t: 'move'; dx: number; dy: number; run?: boolean }
+  | { t: 'jump' }
   | { t: 'gather'; nodeId: number }
   | { t: 'dig'; x: number; y: number }
   | { t: 'fill'; x: number; y: number }

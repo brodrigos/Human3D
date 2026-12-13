@@ -16,16 +16,19 @@ import {
 import {
   BUILD_RANGE,
   DIG_RANGE,
+  GATHER_RANGE,
   GROW_BAND,
   GROW_MARGIN,
   MAP_H,
   MAP_W,
   digHeight,
   INTERACT_RANGE,
+  JUMP_MS,
   MAX_CUT,
-  MAX_MOUND,
+  MIN_MOUND,
   MOUND_LIFT,
   PLAYER_COLORS,
+  PLAYER_RUN_SPEED,
   PLAYER_SPEED,
   SEA_LEVEL,
   TICK_MS,
@@ -35,6 +38,7 @@ import {
   TILE_GRASS,
   TILE_HILL,
   TILE_ROCK,
+  TILE_SAND,
   TILE_WATER,
   type ChatMsg,
   type ClientMsg,
@@ -72,23 +76,12 @@ interface Waypoint {
   y: number;
 }
 
-/** Path segment shared by walk-to and gather. */
-interface Route {
-  /** Path in tiles (centers), already simplified. Empty/missing = straight line. */
-  path?: Waypoint[];
-  /** Index of the next path point. */
-  wi?: number;
-  /** Ticks in a row without moving (to detect that it is stuck). */
-  stuck?: number;
-}
-
-interface MoveIntent extends Route {
-  mode: 'vec' | 'goto';
+interface MoveIntent {
   dx: number;
   dy: number;
 }
 
-interface GatherJob extends Route {
+interface GatherJob {
   nodeId: number;
   progress: number;
 }
@@ -99,68 +92,6 @@ interface DigJob {
   y: number;
   fill: boolean;
   progress: number;
-}
-
-/** 8-tile neighborhood for path finding. */
-const NB: readonly (readonly [number, number])[] = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-  [1, 1],
-  [1, -1],
-  [-1, 1],
-  [-1, -1],
-];
-
-/** Min priority queue (binary heap) for A*. */
-class MinHeap {
-  private ids: number[] = [];
-  private pri: number[] = [];
-
-  get size(): number {
-    return this.ids.length;
-  }
-
-  push(id: number, pri: number): void {
-    const ids = this.ids;
-    const pr = this.pri;
-    ids.push(id);
-    pr.push(pri);
-    let i = ids.length - 1;
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (pr[p] <= pr[i]) break;
-      [ids[p], ids[i]] = [ids[i], ids[p]];
-      [pr[p], pr[i]] = [pr[i], pr[p]];
-      i = p;
-    }
-  }
-
-  pop(): number {
-    const ids = this.ids;
-    const pr = this.pri;
-    const top = ids[0];
-    const lastId = ids.pop() as number;
-    const lastPri = pr.pop() as number;
-    const n = ids.length;
-    if (n > 0) {
-      ids[0] = lastId;
-      pr[0] = lastPri;
-      let i = 0;
-      for (;;) {
-        const l = i * 2 + 1;
-        if (l >= n) break;
-        const r = l + 1;
-        const c = r < n && pr[r] < pr[l] ? r : l;
-        if (pr[c] >= pr[i]) break;
-        [ids[c], ids[i]] = [ids[i], ids[c]];
-        [pr[c], pr[i]] = [pr[i], pr[c]];
-        i = c;
-      }
-    }
-    return top;
-  }
 }
 
 export interface SP {
@@ -177,6 +108,10 @@ export interface SP {
   dig: DigJob | null;
   /** In the boat: moves only on water. */
   boat: boolean;
+  /** Shift is held while walking. */
+  sprint: boolean;
+  /** Server time of the current jump, or 0. */
+  jumpAt: number;
   inv: Inventory;
   dirtyInv: boolean;
   lastChat: number;
@@ -267,7 +202,7 @@ export class Room {
   /** The map grew this tick: the client must rebuild the ground. */
   private dirtyWorld: WorldMsg | null = null;
   private saveTimer = 0;
-  /** Free tile (1) or blocked (0): water, standing tree and solid building. */
+  /** Free tile (1) or blocked (0): standing tree and solid building. */
   private walk = new Uint8Array(0);
 
   constructor(id: string) {
@@ -306,11 +241,12 @@ export class Room {
       // Dug ground: the same cut math rebuilds height and pit.
       for (const [i, c] of saved.cuts ?? []) {
         if (!Number.isInteger(i) || i < 0 || i >= this.cuts.length) continue;
-        const cut = Math.max(-MAX_MOUND, Math.min(MAX_CUT, Math.floor(c)));
+        const cut = Math.max(MIN_MOUND, Math.min(MAX_CUT, Math.floor(c)));
         if (!cut) continue;
         this.cuts[i] = cut;
         // A dirt pile lifts the ground, so a body stands on top of it.
         this.world.heights[i] = this.heightFor(i, cut);
+        this.settleTile(i, cut);
       }
       for (const i of saved.veins ?? []) {
         const v = this.buried.get(i);
@@ -344,8 +280,8 @@ export class Room {
    *  on the tick: `walkable` runs several times per player per second). */
   private buildWalk(): void {
     const n = this.world.w * this.world.h;
-    const walk = new Uint8Array(n);
-    for (let i = 0; i < n; i++) walk[i] = this.world.tiles[i] === TILE_WATER ? 0 : 1;
+    const walk = new Uint8Array(n).fill(1);
+    // Water is walkable. A player can wade or swim into it; sea floors are open too.
     for (const node of this.nodes.values()) {
       if (node.type === 'tree' && !node.gone) walk[node.y * this.world.w + node.x] = 0;
     }
@@ -358,11 +294,9 @@ export class Room {
   /** Rebuilds the collision of one tile after a gather, growth or build. */
   private refreshWalk(tx: number, ty: number): void {
     if (tx < 0 || ty < 0 || tx >= this.world.w || ty >= this.world.h) return;
-    let free = this.tileAt(tx + 0.5, ty + 0.5) !== TILE_WATER;
-    if (free) {
-      const st = this.structAt(tx, ty);
-      if (st && buildDef(st.kind)?.blocks) free = false;
-    }
+    let free = true;
+    const st = this.structAt(tx, ty);
+    if (st && buildDef(st.kind)?.blocks) free = false;
     if (free) {
       const node = this.nodeAt(tx, ty);
       if (node && !node.gone && node.type === 'tree') free = false;
@@ -468,7 +402,7 @@ export class Room {
 
   /** Nearest free tile to (tx, ty), in rings of 1. It lets you
    *  click the water or a tree and still walk to the shore. */
-  private nearestFree(tx: number, ty: number, boat: boolean): Waypoint | null {
+  private nearestFree(tx: number, ty: number, boat: boolean, dry = false): Waypoint | null {
     const w = this.world.w;
     const h = this.world.h;
     for (let r = 0; r <= 6; r++) {
@@ -481,6 +415,7 @@ export class Room {
           const y = ty + dy;
           if (x < 0 || y < 0 || x >= w || y >= h) continue;
           if (!this.freeAt(x + 0.5, y + 0.5, boat)) continue;
+          if (dry && this.world.tiles[y * w + x] === TILE_WATER) continue;
           const d = Math.abs(dx) + Math.abs(dy);
           if (d < bestD) {
             bestD = d;
@@ -491,137 +426,6 @@ export class Room {
       if (best) return best;
     }
     return null;
-  }
-
-  /** 8-direction A* without corner cutting. Returns tile centers up to the goal. */
-  private astar(sx: number, sy: number, tx: number, ty: number, boat: boolean): Waypoint[] | null {
-    const w = this.world.w;
-    const h = this.world.h;
-    const start = sy * w + sx;
-    const goal = ty * w + tx;
-    if (start === goal) return [];
-    if (!this.freeAt(tx + 0.5, ty + 0.5, boat)) return null;
-    const n = w * h;
-    const g = new Float32Array(n).fill(1e9);
-    const came = new Int32Array(n).fill(-1);
-    const closed = new Uint8Array(n);
-    const open = new MinHeap();
-    const heur = (i: number): number => {
-      const dx = Math.abs((i % w) - tx);
-      const dy = Math.abs(((i / w) | 0) - ty);
-      return dx + dy + (Math.SQRT2 - 2) * Math.min(dx, dy);
-    };
-    g[start] = 0;
-    open.push(start, heur(start));
-    let guard = 0;
-    while (open.size) {
-      const cur = open.pop();
-      if (closed[cur]) continue;
-      if (cur === goal) break;
-      closed[cur] = 1;
-      if (++guard > 20000) return null;
-      const cx = cur % w;
-      const cy = (cur / w) | 0;
-      for (const [dx, dy] of NB) {
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        const ni = ny * w + nx;
-        if (!this.freeAt(nx + 0.5, ny + 0.5, boat)) continue;
-        if (
-          dx !== 0 &&
-          dy !== 0 &&
-          (!this.freeAt(nx + 0.5, cy + 0.5, boat) || !this.freeAt(cx + 0.5, ny + 0.5, boat))
-        )
-          continue;
-        const ng = g[cur] + (dx !== 0 && dy !== 0 ? Math.SQRT2 : 1);
-        if (ng + 1e-4 < g[ni]) {
-          g[ni] = ng;
-          came[ni] = cur;
-          open.push(ni, ng + heur(ni));
-        }
-      }
-    }
-    if (came[goal] === -1) return null;
-    const pts: Waypoint[] = [];
-    for (let i = goal; i !== start; i = came[i]) {
-      if (i < 0) return null;
-      pts.push({ x: (i % w) + 0.5, y: ((i / w) | 0) + 0.5 });
-    }
-    pts.reverse();
-    return pts;
-  }
-
-  /** Does the line between two points cross only free tiles? */
-  private clearLine(x0: number, y0: number, x1: number, y1: number, boat: boolean): boolean {
-    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.2));
-    for (let s = 1; s <= steps; s++) {
-      const t = s / steps;
-      if (!this.freeAt(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, boat)) return false;
-    }
-    return true;
-  }
-
-  /** Cuts the A* points that are not needed: without this it zig-zags
-   *  from tile to tile. */
-  private simplify(px: number, py: number, pts: Waypoint[], boat: boolean): Waypoint[] {
-    const out: Waypoint[] = [];
-    let cx = px;
-    let cy = py;
-    let i = 0;
-    while (i < pts.length) {
-      let j = pts.length - 1;
-      while (j > i && !this.clearLine(cx, cy, pts[j].x, pts[j].y, boat)) j--;
-      out.push(pts[j]);
-      cx = pts[j].x;
-      cy = pts[j].y;
-      i = j + 1;
-    }
-    return out;
-  }
-
-  /** Walkable path from the current point to (x, y), or null if there is none. */
-  private routeTo(px: number, py: number, x: number, y: number, boat: boolean): Waypoint[] | null {
-    const goal = this.nearestFree(Math.floor(x), Math.floor(y), boat);
-    if (!goal) return null;
-    const start = this.nearestFree(Math.floor(px), Math.floor(py), boat);
-    if (!start) return null;
-    const path = this.astar(
-      Math.floor(start.x),
-      Math.floor(start.y),
-      Math.floor(goal.x),
-      Math.floor(goal.y),
-      boat,
-    );
-    if (!path) return null;
-    return this.simplify(px, py, path, boat);
-  }
-
-  /** Follows the path stored in `r`. Returns moving, arrived or blocked. */
-  private follow(p: SP, r: Route, dt: number): 'moving' | 'arrived' | 'blocked' {
-    const path = r.path;
-    if (!path || !path.length) return 'arrived';
-    let wi = r.wi ?? 0;
-    while (wi < path.length) {
-      const wp = path[wi];
-      const dx = wp.x - p.x;
-      const dy = wp.y - p.y;
-      if (Math.hypot(dx, dy) > 0.16) {
-        const bx = p.x;
-        const by = p.y;
-        this.step(p, dx, dy, dt);
-        if (Math.hypot(p.x - bx, p.y - by) < 1e-4) {
-          r.stuck = (r.stuck ?? 0) + 1;
-          return (r.stuck ?? 0) >= 3 ? 'blocked' : 'moving';
-        }
-        r.stuck = 0;
-        r.wi = wi;
-        return 'moving';
-      }
-      wi++;
-      r.wi = wi;
-    }
-    return 'arrived';
   }
 
   // ---------- players ----------
@@ -660,6 +464,8 @@ export class Room {
       job: null,
       dig: null,
       boat,
+      sprint: false,
+      jumpAt: 0,
       inv: saved ? { ...saved.inv } : {},
       dirtyInv: true,
       lastChat: 0,
@@ -708,6 +514,8 @@ export class Room {
       dy: p.dy,
       moving: !!p.move || !!p.job || !!p.dig,
       boat: p.boat,
+      running: p.sprint && !!p.move,
+      jump: p.jumpAt && Date.now() - p.jumpAt < JUMP_MS ? Date.now() - p.jumpAt : undefined,
       act,
     };
   }
@@ -851,40 +659,35 @@ export class Room {
     for (const ws of this.sockets.values()) if (ws.readyState === 1) ws.send(payload);
   }
 
-  move(p: SP, dx: number, dy: number): void {
+  move(p: SP, dx: number, dy: number, run = false): void {
     const len = Math.hypot(dx, dy);
     if (!Number.isFinite(len)) return;
     if (len < 0.01) {
-      if (p.move?.mode === 'vec') p.move = null;
+      p.sprint = false;
+      p.move = null;
       return;
     }
     p.job = null;
     p.dig = null;
-    p.move = { mode: 'vec', dx: dx / len, dy: dy / len };
+    p.sprint = !!run;
+    p.move = { dx: dx / len, dy: dy / len };
   }
 
-  goto(p: SP, x: number, y: number): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    if (x < 0 || y < 0 || x >= this.world.w || y >= this.world.h) return;
-    p.job = null;
-    p.dig = null;
-    const path = this.routeTo(p.x, p.y, x, y, p.boat);
-    if (!path) {
-      p.move = null;
-      this.toast(p, 'There is no path there.', 'bad');
-      return;
-    }
-    const end = path.length ? path[path.length - 1] : { x, y };
-    p.move = { mode: 'goto', dx: end.x, dy: end.y, path, wi: 0, stuck: 0 };
+  /** A short visual hop. Movement and collision stay on the ground. */
+  jump(p: SP): void {
+    if (p.boat) return;
+    const now = Date.now();
+    if (now - p.jumpAt < JUMP_MS) return;
+    p.jumpAt = now;
   }
 
   /** Gets in or out of the boat. The boat stays in the inventory: it is not lost in the water. */
   toggleBoat(p: SP): void {
     this.stop(p);
     if (p.boat) {
-      const spot = this.nearestFree(Math.floor(p.x), Math.floor(p.y), false);
+      const spot = this.nearestFree(Math.floor(p.x), Math.floor(p.y), false, true);
       if (!spot || Math.hypot(spot.x - p.x, spot.y - p.y) > 3.2) {
-        this.toast(p, 'You need land nearby to get out.', 'bad');
+        this.toast(p, 'You need dry land nearby to get out.', 'bad');
         return;
       }
       p.x = spot.x;
@@ -912,6 +715,7 @@ export class Room {
     p.job = null;
     p.dig = null;
     p.move = null;
+    p.sprint = false;
   }
 
   gather(p: SP, nodeId: number): void {
@@ -938,14 +742,14 @@ export class Room {
         return;
       }
     }
-    if (Math.hypot(node.x + 0.5 - p.x, node.y + 0.5 - p.y) > 30) {
-      this.toast(p, 'Resource too far away — walk closer.', 'bad');
+    if (Math.hypot(node.x + 0.5 - p.x, node.y + 0.5 - p.y) > GATHER_RANGE) {
+      this.toast(p, 'Walk closer with WASD or the arrow keys.', 'bad');
       return;
     }
     p.move = null;
     p.dig = null;
-    // Gathering also moves: without a path the character got stuck on a nearby tree.
-    p.job = { nodeId, progress: 0, path: this.routeTo(p.x, p.y, node.x + 0.5, node.y + 0.5, false) ?? undefined, wi: 0, stuck: 0 };
+    // No auto-walk: the player moves only with the keyboard.
+    p.job = { nodeId, progress: 0 };
   }
 
   // ---------- terrain editing ----------
@@ -961,10 +765,6 @@ export class Room {
     if (p.dig) return;
     const i = y * this.world.w + x;
     const tile = this.world.tiles[i];
-    if (tile === TILE_WATER) {
-      this.toast(p, 'You cannot dig the water floor.', 'bad');
-      return;
-    }
     if (Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y) > DIG_RANGE) {
       this.toast(p, 'Get closer to the ground.', 'bad');
       return;
@@ -980,10 +780,6 @@ export class Room {
     }
     const cut = this.cuts[i];
     if (fill) {
-      if (cut <= -MAX_MOUND) {
-        this.toast(p, 'The dirt pile is as high as it can go.', 'bad');
-        return;
-      }
       // On flat ground the block goes above the tile: nobody may stand there.
       if (cut === 0 && this.playerOnTile(x, y)) {
         this.toast(p, 'Step off this tile to place a block.', 'bad');
@@ -997,10 +793,6 @@ export class Room {
     } else {
       if (cut >= MAX_CUT) {
         this.toast(p, 'The pit is already deep. Fill it to dig again.', 'bad');
-        return;
-      }
-      if (digHeight(this.baseHeights[i], cut + 1) < SEA_LEVEL + 0.02) {
-        this.toast(p, 'No deeper here: the water would come in.', 'bad');
         return;
       }
       if (tile === TILE_ROCK && toolTier(p.inv, 'pickaxe') < 1) {
@@ -1031,6 +823,20 @@ export class Room {
   private heightFor(i: number, cut: number): number {
     if (cut < 0) return this.baseHeights[i] + MOUND_LIFT * -cut;
     return digHeight(this.baseHeights[i], cut);
+  }
+
+  /**
+   * A soil block in the sea becomes a shore only after it rises above the
+   * surface. Taking the block back turns the tile into water again.
+   */
+  private settleTile(i: number, cut: number): void {
+    if (cut === 0) {
+      this.world.tiles[i] = this.baseTiles[i];
+      return;
+    }
+    if (this.baseTiles[i] === TILE_WATER) {
+      this.world.tiles[i] = this.world.heights[i] >= SEA_LEVEL ? TILE_SAND : TILE_WATER;
+    }
   }
 
   /** A player whose feet are on this tile. */
@@ -1132,6 +938,7 @@ export class Room {
       const next = cut + 1;
       this.cuts[i] = next;
       this.world.heights[i] = this.heightFor(i, next);
+      this.settleTile(i, next);
       this.addItem(p, 'soil', 1);
       this.toast(p, '+1 Soil', 'good');
       this.dirtyTerrain.add(i);
@@ -1143,6 +950,7 @@ export class Room {
     const hitVein = !!vein && !vein.taken && cut + 1 === vein.depth;
     this.cuts[i] = cut + 1;
     this.world.heights[i] = digHeight(this.baseHeights[i], cut + 1);
+    this.settleTile(i, cut + 1);
     if (tile === TILE_ROCK) this.addItem(p, 'stone', 1);
     else this.addItem(p, 'soil', 1);
     if (hitVein && vein) {
@@ -1198,11 +1006,10 @@ export class Room {
   private applyFill(p: SP, x: number, y: number): void {
     const i = y * this.world.w + x;
     const cut = this.cuts[i];
-    if (cut <= -MAX_MOUND) return;
     const next = cut - 1;
     this.cuts[i] = next;
     this.world.heights[i] = this.heightFor(i, next);
-    if (next === 0) this.world.tiles[i] = this.baseTiles[i];
+    this.settleTile(i, next);
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
     this.toast(
@@ -1417,6 +1224,7 @@ export class Room {
     for (let i = 0; i < cuts.length; i++) {
       if (cuts[i] === 0) continue;
       this.world.heights[i] = this.heightFor(i, cuts[i]);
+      this.settleTile(i, cuts[i]);
       if (buried.get(i)?.taken) this.world.tiles[i] = TILE_ROCK;
     }
     // Old entities move with the grid...
@@ -1431,9 +1239,6 @@ export class Room {
     for (const p of this.players.values()) {
       p.x += addL;
       p.y += addT;
-      if (p.move?.path) for (const w of p.move.path) { w.x += addL; w.y += addT; }
-      if (p.move?.mode === 'goto') { p.move.dx += addL; p.move.dy += addT; }
-      if (p.job?.path) for (const w of p.job.path) { w.x += addL; w.y += addT; }
       if (p.dig) { p.dig.x += addL; p.dig.y += addT; }
     }
     // ...and the new band resources already come in the right grid.
@@ -1512,15 +1317,9 @@ export class Room {
     const cx = node.x + 0.5;
     const cy = node.y + 0.5;
     const dist = Math.hypot(cx - p.x, cy - p.y);
-    if (dist > 1.55) {
-      const r = this.follow(p, job, dt);
-      if (r === 'moving') return;
-      if (r === 'blocked') {
-        job.path = undefined;
-        job.wi = 0;
-        job.stuck = 0;
-      }
-      this.step(p, cx - p.x, cy - p.y, dt);
+    if (dist > GATHER_RANGE) {
+      p.job = null;
+      this.toast(p, 'Walk closer with WASD or the arrow keys.', 'bad');
       return;
     }
     // Gathering in progress.
@@ -1550,26 +1349,7 @@ export class Room {
   private tickIntent(p: SP, dt: number): void {
     const m = p.move;
     if (!m) return;
-    if (m.mode === 'vec') {
-      this.step(p, m.dx, m.dy, dt);
-      return;
-    }
-    const r = this.follow(p, m, dt);
-    if (r === 'arrived') {
-      p.move = null;
-      return;
-    }
-    if (r === 'blocked') {
-      // Something blocked the path (gathered tree, building): recalculate.
-      const path = this.routeTo(p.x, p.y, m.dx, m.dy, p.boat);
-      if (path && path.length) {
-        m.path = path;
-        m.wi = 0;
-        m.stuck = 0;
-      } else {
-        p.move = null;
-      }
-    }
+    this.step(p, m.dx, m.dy, dt, p.sprint);
   }
 
   /** Slope (height per tile) in the step direction: >0 uphill, <0 downhill. */
@@ -1586,7 +1366,7 @@ export class Room {
     return ((r - l) * 0.5) * dx + ((d - u) * 0.5) * dy;
   }
 
-  private step(p: SP, dx: number, dy: number, dt: number): boolean {
+  private step(p: SP, dx: number, dy: number, dt: number, run = false): boolean {
     const len = Math.hypot(dx, dy);
     if (len < 1e-5) return false;
     p.dx = dx / len;
@@ -1594,7 +1374,8 @@ export class Room {
     // Slower uphill, a bit faster downhill: the hill feels heavy.
     const rise = this.slopeAt(p.x, p.y, p.dx, p.dy);
     const pace = Math.max(0.72, Math.min(1.12, 1 - rise * 4.5));
-    const dist = PLAYER_SPEED * dt * pace;
+    const speed = PLAYER_SPEED * (run ? PLAYER_RUN_SPEED : 1);
+    const dist = speed * dt * pace;
     const vx = p.dx * dist;
     const vy = p.dy * dist;
     let moved = false;
@@ -1619,10 +1400,10 @@ export class Room {
   handle(p: SP, msg: ClientMsg): void {
     switch (msg.t) {
       case 'move':
-        this.move(p, msg.dx, msg.dy);
+        this.move(p, msg.dx, msg.dy, msg.run);
         break;
-      case 'goto':
-        this.goto(p, msg.x, msg.y);
+      case 'jump':
+        this.jump(p);
         break;
       case 'gather':
         this.gather(p, msg.nodeId);

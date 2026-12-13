@@ -9,10 +9,10 @@ A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down san
 ## What is in the game
 
 - **One shared map**: the world grows as you explore. Each side gains a new band when someone gets close to the edge.
-- **Islands and sea**: deep ocean separates the lands. You can only reach the islands by boat; on foot the water blocks you.
+- **Islands and sea**: deep ocean separates the lands. You can swim into the water on foot, or use a boat to cross it faster. You can dig the sea floor and stack soil to make a new shore.
 - **Biomes**: plains, forests, deserts and mountain ranges, each with its own ground color and resources.
 - **3D camera**: a perspective view that follows your character. Zoom with the wheel, drag with the middle mouse button to look around, and press `Q` (or the minimap buttons) to turn the view 90°. The minimap turns with it.
-- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). Fill gives the soil back into a hole, or places a dirt block on open ground (up to 2 high). A placed block lifts the ground, so you can walk and stand on it.
+- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). Fill gives the soil back into a hole, or places a soil block on open ground. Stack blocks as high as your soil allows; every block has the same height. A placed block lifts the ground, so you can walk and stand on it.
 - **Buried ore**: hidden coal and copper seams up to 7 cuts deep. The deeper the seam, the more ore it gives. A prospecting sign warns you when a seam is near.
 - **Trees, stones and saplings**: cutting a tree gives wood and 3 saplings, but it does not grow back. A planted sapling becomes a new tree. Loose stone and ore do not come back either.
 - **Crafting chain**: rope, stone hatchet, pickaxe, plank, brick, charcoal, copper bar, wire, hammer and boat.
@@ -100,7 +100,8 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 | Control | Action |
 | --- | --- |
 | `W A S D` or arrows | Walk (up goes up the screen, also after a view turn) |
-| Right click | Walk to a point |
+| Hold `Shift` | Run |
+| `Space` | Jump |
 | Left click | Gather resource · use building |
 | Wheel | Zoom the 3D camera |
 | Middle drag | Move the view over the land (walk to come back) |
@@ -110,18 +111,18 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 | `R` | Fill mode |
 | `V` | Get in or out of the boat |
 | `Q` | Turn the camera 90° |
-| `First person` button | Switch to eye level; the mouse looks around and the crosshair aims |
-| `P` | Plant a sapling · in first person, return to the third-person view |
+| `First person` button | Switch to eye level; the mouse looks around and the crosshair selects |
+| `P` | Switch between first and third person |
 | `Enter` | Chat |
 | `Esc` | Close panel or cancel |
 | `H` | Help |
 
 ### Touch (iPhone)
 
-- Tap the ground to walk there, or tap a resource to gather it.
-- Drag to pan the camera and pinch to zoom.
+- Tap a resource or a building to use it. Movement uses a keyboard.
+- Drag to look around in first person, pan in third person, and pinch to zoom.
 - The **Craft**, **Build**, **Dig**, **Plant**, **Boat**, **Rotate**, **Chat** and **?** buttons are on screen.
-- The **First person** button switches the camera. Use `P` to return to the third-person view.
+- The **First person** button and `P` switch between first and third person in both directions.
 
 ### Digging and finding ore
 
@@ -129,14 +130,14 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 2. Tap **Dig** (or press `E`) and tap a tile near you. Each hit lowers the ground a little and gives **1 Soil** (or **1 Stone**, on rock ground).
 3. When you dig the first level, a "Sign of ... nearby" warning may appear. Dig the tiles around it to find the seam.
 4. When the cut reaches the depth of the seam, the tile turns into rock and gives the ore: coal or copper.
-5. **Filling** (or `R`) costs 1 Soil. On a hole it gives back one cut. On open ground it places a dirt block, up to 2 blocks high. The ground rises with the pile, so you can climb on it. Dig a block to get the soil back.
-6. Each tile takes up to 10 cuts. The ground near water stops going down, so the water does not come in: deep pits stay high on the hill.
+5. **Filling** (or `R`) costs 1 Soil. On a hole it gives back one cut. On open ground it places one soil block. You can stack blocks as high as you have soil; each block has the same height. Dig a block to get the soil back.
+6. Each tile takes up to 10 cuts. Cuts and fills use the same block height. You can dig below the water line and into the water floor; a deep pit below sea level looks like a pool.
 7. A deep seam gives more: a seam at depth 3 or more gives 2 ore per tile; at depth 6 or more it gives 3.
 
 ### Trees, stones and saplings
 
 - A cut tree gives 2 Wood, 1 Stick and 3 Saplings. It does not grow back.
-- Press `P` (or tap **Plant**) and tap empty grass, forest or hill. It costs 1 sapling and a tree grows.
+- Open the **Dig** panel and choose **Plant**, then click empty grass, forest or hill. It costs 1 sapling and a tree grows. Trees are now at least 3× taller than the player.
 - You cannot plant in a hole: fill it first.
 - Loose stone, coal, copper and iron also do not come back after you take them.
 
@@ -145,7 +146,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 1. Make a workbench (8 Wood and 4 Stone).
 2. Craft a **Boat** at the workbench: 10 Wood and 3 Rope.
 3. Stand on a beach with water up to 3 tiles away and press `V` (or tap **Boat**). You get in the boat.
-4. At sea, walk with `W A S D`, by tapping the map, or by right-clicking. Gathering, digging and building are blocked while you are in the boat.
+4. At sea, walk with `W A S D` or the arrow keys. Gathering, digging and building are blocked while you are in the boat. You can also swim into the water on foot.
 5. When you reach an island, press `V` again. You step out on the first free ground near the boat.
 6. The boat stays in your inventory: it is not lost in the water. To go back, get in again near the shore.
 
@@ -204,5 +205,6 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 ## Versions
 
+- **v0.3.0** — keyboard-only movement with `Shift` to run and `Space` to jump, a smoother first-person camera and `P` to switch views in both directions, the crosshair as the selection in first person, swimming into the water, digging the sea floor, stackable soil blocks of one height, and trees at least 3× taller than the player.
 - **v0.2.0** — smooth terrain with slopes instead of tile walls, a first-person camera with mouse look and a camera button, tree hover names by species (Pine, Oak, Palm), and the CC0 3D Valley models for the environment.
 - **v0.1.0** — first 3D release: perspective camera, 3D terrain with cliffs and pits, water with depth and foam, sky with sun, moon and stars, real-time shadows, torch and fire light, CC0 trees, rocks, resources, buildings, players and boat, day/night cycle, and the original shared world, crafting, building, digging and chat.

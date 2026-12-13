@@ -29,7 +29,7 @@ import {
   Vector3,
   VertexData,
 } from '@babylonjs/core';
-import { SEA_LEVEL } from '../shared/constants.ts';
+import { JUMP_HEIGHT, JUMP_MS, SEA_LEVEL, TICK_MS } from '../shared/constants.ts';
 import {
   TILE_DESERT,
   TILE_FOREST,
@@ -40,6 +40,7 @@ import {
   TILE_SNOW,
   TILE_WATER,
   type NodeInfo,
+  type PlayerInfo,
 } from '../shared/types.ts';
 import { dayHour } from './daylight.ts';
 import type { ClientState } from './state.ts';
@@ -63,6 +64,9 @@ import {
 
 const CHUNK = 16;
 const WATER_SURFACE = 0;
+/** Trees are at least three times taller. Narrower growth keeps the view open. */
+const TREE_HEIGHT = 3.15;
+const TREE_WIDTH = 2.15;
 
 const TOP_PALETTE: Record<number, string[]> = {
   [TILE_SAND]: ['#d8c08c', '#cdb282', '#ddc697', '#d2b886'],
@@ -247,7 +251,14 @@ interface ChunkRecord {
 
 interface AvatarRecord {
   avatar: Avatar;
+  /** Smooth position, interpolated between the last two server positions. */
   pos: Vector3;
+  /** Start and end of the current interpolation segment. */
+  segStart: Vector3;
+  goal: Vector3;
+  segAt: number;
+  segMs: number;
+  lastNetAt: number;
   yaw: number;
   phase: number;
   lastName: string;
@@ -345,6 +356,7 @@ export class Renderer3D {
   private alphaTarget = Math.PI / 2;
   private focusTarget = new Vector3(48, 2, 48);
   private readonly radiusBase = 30;
+  private jumpStarted = -1e9;
 
   constructor(canvas: HTMLCanvasElement, state: ClientState) {
     this.canvas = canvas;
@@ -777,6 +789,9 @@ export class Renderer3D {
     this.firstPerson = on;
     this.detached = false;
     if (on) {
+      // The crosshair selects; the ground ring would sit in the middle of the view.
+      this.highlight.setEnabled(false);
+      this.hoverTile.setEnabled(false);
       this.cam.lowerBetaLimit = 0.25;
       this.cam.upperBetaLimit = 2.9;
       this.cam.lowerRadiusLimit = 8;
@@ -802,6 +817,41 @@ export class Renderer3D {
     const sens = 0.0026;
     this.cam.alpha += dx * sens;
     this.cam.beta = clamp(this.cam.beta - dy * sens, 0.3, 2.8);
+  }
+
+  /** Starts a jump for the local avatar. The server tells the other players. */
+  jump(): void {
+    const now = performance.now();
+    if (now - this.jumpStarted < JUMP_MS) return;
+    this.jumpStarted = now;
+  }
+
+  private jumpOffset(elapsed: number): number {
+    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= JUMP_MS) return 0;
+    const t = elapsed / JUMP_MS;
+    return 4 * JUMP_HEIGHT * t * (1 - t);
+  }
+
+  /**
+   * Feet height of a player. In deep water the body floats with the head above
+   * the surface; in shallow water the feet stay on the floor.
+   */
+  private playerBaseY(x: number, y: number, boat: boolean): number {
+    if (boat) return WATER_SURFACE + 0.04;
+    const tx = Math.floor(x);
+    const ty = Math.floor(y);
+    const w = this.state.w;
+    const h = this.state.h;
+    if (tx >= 0 && ty >= 0 && tx < w && ty < h && this.state.tiles[ty * w + tx] === TILE_WATER) {
+      // Float with the chest in the water so the head stays visible.
+      return Math.max(this.groundAt(x, y), WATER_SURFACE - 0.75);
+    }
+    return this.groundAt(x, y);
+  }
+
+  private avatarJump(p: PlayerInfo, now: number): number {
+    if (p.id === this.state.youId) return this.jumpOffset(now - this.jumpStarted);
+    return this.jumpOffset(p.jump ?? -1);
   }
 
   /** One rule for the model and the hover label. */
@@ -862,6 +912,11 @@ export class Renderer3D {
     const hit = this.pickAt(sx, sy);
     if (hit.tile) return hit.tile;
     return { x: 0, y: 0 };
+  }
+
+  /** Tile under the crosshair, or null when the player looks at the sky. */
+  centerTile(): { x: number; y: number } | null {
+    return this.pickAt(this.canvas.clientWidth / 2, this.canvas.clientHeight / 2).tile;
   }
 
   pickTree(sx: number, sy: number): NodeInfo | null {
@@ -1240,7 +1295,7 @@ export class Renderer3D {
 
       if (node.gone) {
         if (node.type === 'tree') {
-          const s = this.hasStumpModel ? 0.5 : 0.9;
+          const s = (this.hasStumpModel ? 0.5 : 0.9) * TREE_WIDTH;
           add(this.deco.stump, instanceMatrix(cx, y, cz, yaw, s, s * 0.95, s), tile);
         }
         continue;
@@ -1257,35 +1312,36 @@ export class Renderer3D {
                 ? this.deco.oakTree
                 : this.deco.palmTree;
           if (tree) {
-            const scale =
-              species === 'pine'
+            const width =
+              (species === 'pine'
                 ? 1.15 + r * 0.25
                 : species === 'oak'
                   ? 0.95 + r * 0.2
-                  : 1.05 + r * 0.2;
-            const m = instanceMatrix(cx, y, cz, yaw, scale, scale, scale);
+                  : 1.05 + r * 0.2) * TREE_WIDTH;
+            const height = width * (TREE_HEIGHT / TREE_WIDTH);
+            const m = instanceMatrix(cx, y, cz, yaw, width, height, width);
             const index = add(tree, m, tile);
             parts.push({ mesh: tree, index, base: m });
           } else if (species === 'pine') {
-            const trunkH = 1.7 + r2 * 1.1;
-            const s = 0.85 + r * 0.3;
+            const trunkH = (1.7 + r2 * 1.1) * TREE_HEIGHT;
+            const s = (0.85 + r * 0.3) * TREE_WIDTH;
             const trunkM = instanceMatrix(cx, y, cz, yaw, s, trunkH, s);
             const ti = add(this.deco.trunk, trunkM, tile);
             parts.push({ mesh: this.deco.trunk, index: ti, base: trunkM });
             for (let k = 0; k < 4; k++) {
               const layerY = y + trunkH * (0.3 + k * 0.2);
-              const w2 = (1.42 - k * 0.26) * (0.9 + r * 0.35);
-              const m = instanceMatrix(cx, layerY, cz, yaw + k * 0.4, w2, 1.05, w2);
+              const w2 = (1.42 - k * 0.26) * (0.9 + r * 0.35) * TREE_WIDTH;
+              const m = instanceMatrix(cx, layerY, cz, yaw + k * 0.4, w2, 1.05 * TREE_HEIGHT, w2);
               const idx = add(this.deco.pineLeaf, m, tile);
               parts.push({ mesh: this.deco.pineLeaf, index: idx, base: m });
             }
           } else if (species === 'oak') {
-            const trunkH = 1.35 + r2 * 0.75;
-            const s = 0.9 + r * 0.35;
+            const trunkH = (1.35 + r2 * 0.75) * TREE_HEIGHT;
+            const s = (0.9 + r * 0.35) * TREE_WIDTH;
             const trunkM = instanceMatrix(cx, y, cz, yaw, s, trunkH, s);
             const ti = add(this.deco.trunk, trunkM, tile);
             parts.push({ mesh: this.deco.trunk, index: ti, base: trunkM });
-            const crown = 1.5 + r2 * 0.5;
+            const crown = (1.5 + r2 * 0.5) * TREE_WIDTH;
             const m1 = instanceMatrix(cx, y + trunkH + crown * 0.22, cz, yaw, crown, crown * 0.9, crown);
             const i1 = add(this.deco.oakLeaf, m1, tile);
             parts.push({ mesh: this.deco.oakLeaf, index: i1, base: m1 });
@@ -1301,17 +1357,17 @@ export class Renderer3D {
             const i2 = add(this.deco.oakLeaf, m2, tile);
             parts.push({ mesh: this.deco.oakLeaf, index: i2, base: m2 });
           } else {
-            const trunkH = 2.1 + r2 * 0.8;
+            const trunkH = (2.1 + r2 * 0.8) * TREE_HEIGHT;
             const tilt = (r - 0.5) * 0.3;
-            const trunkM = instanceMatrix(cx, y, cz, yaw, 0.62, trunkH, 0.62, 0, tilt);
+            const trunkM = instanceMatrix(cx, y, cz, yaw, 0.62 * TREE_WIDTH, trunkH, 0.62 * TREE_WIDTH, 0, tilt);
             const ti = add(this.deco.trunk, trunkM, tile);
             parts.push({ mesh: this.deco.trunk, index: ti, base: trunkM });
             const crownY = y + trunkH * 0.97;
             const crownX = cx - Math.sin(tilt) * trunkH;
             for (let k = 0; k < 9; k++) {
               const a = yaw + (k / 9) * Math.PI * 2;
-              const len = 1.15 + ((k * 7) % 5) * 0.09 + r2 * 0.2;
-              const m = instanceMatrix(crownX, crownY, cz, a, len, 1, 1, 0, -0.3 - (k % 3) * 0.12);
+              const len = (1.15 + ((k * 7) % 5) * 0.09 + r2 * 0.2) * TREE_WIDTH;
+              const m = instanceMatrix(crownX, crownY, cz, a, len, TREE_WIDTH, TREE_WIDTH, 0, -0.3 - (k % 3) * 0.12);
               const idx = add(this.deco.frond, m, tile);
               parts.push({ mesh: this.deco.frond, index: idx, base: m });
             }
@@ -1319,7 +1375,15 @@ export class Renderer3D {
               const a = yaw + (k / 3) * Math.PI * 2;
               add(
                 this.deco.coconut,
-                instanceMatrix(crownX + Math.cos(a) * 0.16, crownY - 0.12, cz + Math.sin(a) * 0.16, a, 1, 1, 1),
+                instanceMatrix(
+                  crownX + Math.cos(a) * 0.16 * TREE_WIDTH,
+                  crownY - 0.12 * TREE_HEIGHT,
+                  cz + Math.sin(a) * 0.16 * TREE_WIDTH,
+                  a,
+                  TREE_WIDTH,
+                  TREE_HEIGHT,
+                  TREE_WIDTH,
+                ),
                 tile,
               );
             }
@@ -1393,9 +1457,15 @@ export class Renderer3D {
         }
         const torchFlame = avatar.root.getChildMeshes().find((m) => m.name === 'torch-flame');
         if (torchFlame) this.glow.addIncludedOnlyMesh(torchFlame as Mesh);
+        const start = new Vector3(p.x, this.playerBaseY(p.x, p.y, p.boat), p.y);
         rec = {
           avatar,
-          pos: new Vector3(p.x, this.groundAt(p.x, p.y), p.y),
+          pos: start.clone(),
+          segStart: start.clone(),
+          goal: start.clone(),
+          segAt: now,
+          segMs: TICK_MS,
+          lastNetAt: now,
           yaw: Math.atan2(p.dx, p.dy),
           phase: 0,
           lastName: p.name,
@@ -1413,13 +1483,26 @@ export class Renderer3D {
         rec.lastBoat = p.boat;
       }
 
-      const target = new Vector3(
-        p.x,
-        p.boat ? WATER_SURFACE + 0.04 : this.groundAt(p.x, p.y),
-        p.y,
-      );
-      if (Vector3.Distance(rec.pos, target) > 4) rec.pos.copyFrom(target);
-      else rec.pos = Vector3.Lerp(rec.pos, target, Math.min(1, dt * 12));
+      const target = new Vector3(p.x, this.playerBaseY(p.x, p.y, p.boat), p.y);
+      if (Vector3.Distance(rec.pos, target) > 4) {
+        // Respawn or teleport: do not glide across the map.
+        rec.pos.copyFrom(target);
+        rec.segStart.copyFrom(target);
+        rec.goal.copyFrom(target);
+        rec.segAt = now;
+        rec.lastNetAt = now;
+      } else if (Vector3.Distance(rec.goal, target) > 1e-4) {
+        // Server positions arrive at 15 Hz. Move from the current visual pose to
+        // the new position over the measured packet interval. A plain Lerp stops
+        // between packets, which made the first-person camera stutter.
+        rec.segStart.copyFrom(rec.pos);
+        rec.goal.copyFrom(target);
+        rec.segAt = now;
+        rec.segMs = Math.max(45, Math.min(110, now - rec.lastNetAt));
+        rec.lastNetAt = now;
+      }
+      const t = Math.max(0, Math.min(1, (now - rec.segAt) / rec.segMs));
+      rec.pos.copyFrom(Vector3.Lerp(rec.segStart, rec.goal, t));
       rec.avatar.root.position.copyFrom(rec.pos);
 
       if (p.moving) {
@@ -1428,7 +1511,7 @@ export class Renderer3D {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         rec.yaw += diff * Math.min(1, dt * 10);
-        rec.phase += dt * 10.5;
+        rec.phase += dt * (p.running ? 14.5 : 10.5);
       } else {
         rec.phase += dt * 2.2;
       }
@@ -1455,7 +1538,7 @@ export class Renderer3D {
       rec.avatar.armL.rotation.x = -armBase * 0.9;
 
       const bob = p.moving ? Math.abs(Math.sin(rec.phase)) * 0.04 : 0;
-      rec.avatar.root.position.y = rec.pos.y + bob;
+      rec.avatar.root.position.y = rec.pos.y + bob + this.avatarJump(p, now);
       // In first person the local body must not block the camera.
       rec.avatar.root.setEnabled(!(this.firstPerson && p.id === this.state.youId));
 
@@ -1615,7 +1698,8 @@ export class Renderer3D {
 
   private updateHoverAndGhost(): void {
     const hover = this.hover;
-    if (hover) {
+    // First person selects with the crosshair, so the ring would only cover the view.
+    if (hover && !this.firstPerson) {
       const y = this.tileY(hover.x, hover.y);
       this.highlight.position.set(hover.x + 0.5, y + 0.08, hover.y + 0.5);
       this.hoverTile.position.set(hover.x + 0.5, y + 0.04, hover.y + 0.5);
@@ -1694,18 +1778,25 @@ export class Renderer3D {
   // ---------- camera, light, water ----------
 
   private updateCamera(dt: number): void {
+    const now = performance.now();
+    const you = this.state.you();
+    const local = you ? this.avatars.get(you.id) : undefined;
+    const px = local ? local.pos.x : you?.x ?? 0;
+    const pz = local ? local.pos.z : you?.y ?? 0;
+    const baseY = local ? local.pos.y : you ? this.playerBaseY(you.x, you.y, you.boat) : 0;
+    const jump = this.jumpOffset(now - this.jumpStarted);
+
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
-      const you = this.state.you();
       if (you) {
-        const eye = you.boat ? WATER_SURFACE + 1.3 : this.groundAt(you.x, you.y) + 1.62;
+        const eye = baseY + (you.boat ? 1.3 : 1.62) + jump;
         const sinB = Math.sin(this.cam.beta);
         const cosB = Math.cos(this.cam.beta);
         const fx = -Math.cos(this.cam.alpha) * sinB;
         const fy = -cosB;
         const fz = -Math.sin(this.cam.alpha) * sinB;
         this.cam.radius = 10;
-        this.cam.target.set(you.x + fx * 10, eye + fy * 10, you.y + fz * 10);
+        this.cam.target.set(px + fx * 10, eye + fy * 10, pz + fz * 10);
       }
       return;
     }
@@ -1717,10 +1808,8 @@ export class Renderer3D {
     while (diff < -Math.PI) diff += Math.PI * 2;
     this.cam.alpha += diff * Math.min(1, dt * 7);
 
-    const you = this.state.you();
     if (you && !this.detached) {
-      const y = you.boat ? WATER_SURFACE + 0.9 : this.groundAt(you.x, you.y) + 0.9;
-      this.focusTarget.set(you.x, y, you.y);
+      this.focusTarget.set(px, baseY + 0.9 + jump * 0.65, pz);
     }
     const k = Math.min(1, dt * 8);
     this.cam.target.x += (this.focusTarget.x - this.cam.target.x) * k;

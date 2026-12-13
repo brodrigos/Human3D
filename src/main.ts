@@ -63,6 +63,7 @@ class Game implements GameRef {
   private tooltip = document.getElementById('tooltip') as HTMLElement;
   private keys = new Set<string>();
   private lastSent = { x: 0, y: 0 };
+  private lastRun = false;
   private moveSentAt = 0;
   private mouse = { x: 0, y: 0 };
   private joined = false;
@@ -117,9 +118,9 @@ class Game implements GameRef {
     if (next) this.placement = null;
     this.renderer.ghost = null;
     this.ui.applyPlacement();
-    if (next === 'dig') this.toast('Dig mode: tap the ground near you.', 'info');
-    else if (next === 'fill') this.toast('Fill mode: tap a hole to fill it, or open ground to place a dirt block. Uses 1 soil.', 'info');
-    else if (next === 'plant') this.toast('Plant mode: tap open ground. Uses 1 sapling.', 'info');
+    if (next === 'dig') this.toast('Dig mode: click the ground near you.', 'info');
+    else if (next === 'fill') this.toast('Fill mode: click a hole or open ground. Each block uses 1 soil.', 'info');
+    else if (next === 'plant') this.toast('Plant mode: click open ground. Uses 1 sapling.', 'info');
   }
 
   /** Enter or leave the boat. The server checks water, land and the item. */
@@ -150,14 +151,22 @@ class Game implements GameRef {
     this.renderer.hover = null;
     this.renderer.ghost = null;
     if (on) {
-      this.toast('First person. Move the mouse to look. Press P to return.', 'info');
+      this.toast('First person. Move the mouse to look. Press P for third person.', 'info');
     } else {
-      this.toast('Third person.', 'info');
+      this.toast('Third person. Press P for first person.', 'info');
     }
   }
 
   isFirstPerson(): boolean {
     return this.renderer.firstPerson;
+  }
+
+  /** Space: a short hop for the local player. */
+  private jump(): void {
+    if (!this.joined) return;
+    if (this.state.you()?.boat) return;
+    this.renderer.jump();
+    this.send({ t: 'jump' });
   }
 
   setPanel(panel: PanelState | null): void {
@@ -248,6 +257,15 @@ class Game implements GameRef {
         e.preventDefault();
         return;
       }
+      if (k === 'shift') {
+        this.keys.add('shift');
+        return;
+      }
+      if (k === ' ') {
+        e.preventDefault();
+        if (!e.repeat) this.jump();
+        return;
+      }
       if (k === 'c') {
         this.setPanel(this.panel?.kind === 'craft' ? null : { kind: 'craft' });
         this.setPlacement(null);
@@ -259,9 +277,8 @@ class Game implements GameRef {
       } else if (k === 'r') {
         this.setDigMode('fill');
       } else if (k === 'p') {
-        // P exits the eye-level view. In third person it still plants.
-        if (this.renderer.firstPerson) this.toggleFirstPerson();
-        else this.setDigMode('plant');
+        // P is the direct switch between the two camera views.
+        this.toggleFirstPerson();
       } else if (k === 'v') {
         this.toggleBoat();
       } else if (k === 'q') {
@@ -285,9 +302,10 @@ class Game implements GameRef {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
-      if (this.joined && (this.lastSent.x !== 0 || this.lastSent.y !== 0)) {
+      if (this.joined && (this.lastSent.x !== 0 || this.lastSent.y !== 0 || this.lastRun)) {
         this.lastSent = { x: 0, y: 0 };
-        this.send({ t: 'move', dx: 0, dy: 0 });
+        this.lastRun = false;
+        this.send({ t: 'move', dx: 0, dy: 0, run: false });
       }
     });
 
@@ -297,12 +315,6 @@ class Game implements GameRef {
       if (!this.joined) return;
       if (this.renderer.firstPerson) {
         this.renderer.look(e.movementX ?? 0, e.movementY ?? 0);
-        const cx = rect.width / 2;
-        const cy = rect.height / 2;
-        this.mouse = { x: cx, y: cy };
-        const tile = this.renderer.screenToTile(cx, cy);
-        this.renderer.hover = tile;
-        this.refreshGhost();
         this.tooltip.classList.add('hidden');
         return;
       }
@@ -351,16 +363,9 @@ class Game implements GameRef {
       }
       if (this.renderer.firstPerson) {
         // The mouse looks around; actions use the crosshair in the centre.
-        if (e.button === 1) return;
-        const rect = this.canvas.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        if (e.button === 2) {
-          this.gotoAt(cx, cy);
-          return;
-        }
         if (e.button !== 0) return;
-        this.pointerAction(cx, cy);
+        const rect = this.canvas.getBoundingClientRect();
+        this.pointerAction(rect.left + rect.width / 2, rect.top + rect.height / 2);
         return;
       }
       if (e.button === 1) {
@@ -372,10 +377,6 @@ class Game implements GameRef {
         } catch {
           /* capture is optional */
         }
-        return;
-      }
-      if (e.button === 2) {
-        this.gotoAt(e.clientX, e.clientY);
         return;
       }
       if (e.button !== 0) return;
@@ -465,34 +466,19 @@ class Game implements GameRef {
     }
     if (!tile) return;
     const st = this.state.structureAt(tile.x, tile.y);
-    if (st) {
-      this.tryOpen(st);
-      return;
-    }
-    this.send({ t: 'goto', x: tile.x + 0.5, y: tile.y + 0.5 });
+    if (st) this.tryOpen(st);
   }
 
-  /** Dig or fill: close by, send the action; far away, walk there. */
+  /** Dig or fill: close by, send the action. Movement is keyboard-only. */
   private tryTerrain(tx: number, ty: number): void {
     const you = this.state.you();
     if (!you) return;
-    const tile = this.state.tiles[ty * this.state.w + tx];
-    if (tile === TILE_WATER) {
-      this.toast("You can't change the ground in the water.", 'bad');
-      return;
-    }
     if (Math.hypot(tx + 0.5 - you.x, ty + 0.5 - you.y) > DIG_RANGE) {
-      this.toast('Get closer to the ground. Walking there — tap again.');
-      this.send({ t: 'goto', x: tx + 0.5, y: ty + 0.5 });
+      this.toast('Get closer with WASD or the arrow keys.', 'bad');
       return;
     }
     const action = this.digMode === 'fill' ? 'fill' : this.digMode === 'plant' ? 'plant' : 'dig';
     this.send({ t: action, x: tx, y: ty });
-  }
-
-  private gotoAt(clientX: number, clientY: number): void {
-    const tile = this.tileAtClient(clientX, clientY);
-    if (tile) this.send({ t: 'goto', x: tile.x + 0.5, y: tile.y + 0.5 });
   }
 
   private tileAtClient(clientX: number, clientY: number): { x: number; y: number } | null {
@@ -519,11 +505,7 @@ class Game implements GameRef {
     const cx = st.x + 0.5;
     const cy = st.y + 0.5;
     if (Math.hypot(cx - you.x, cy - you.y) > INTERACT_RANGE + 0.7) {
-      const dx = you.x - cx;
-      const dy = you.y - cy;
-      const len = Math.hypot(dx, dy) || 1;
-      this.send({ t: 'goto', x: cx + (dx / len) * 1.5, y: cy + (dy / len) * 1.5 });
-      this.toast('Walking to the structure…');
+      this.toast('Walk closer with WASD or the arrow keys.', 'bad');
       return;
     }
     this.setPanel({ kind: 'structure', sid: st.id });
@@ -657,6 +639,7 @@ class Game implements GameRef {
     try {
       this.renderer.draw(dt);
       if (this.joined) {
+        this.aimFirstPerson();
         this.ui.sync(now);
         this.tickMove(now);
       }
@@ -669,6 +652,14 @@ class Game implements GameRef {
     }
     requestAnimationFrame(this.loop);
   };
+
+  /** In first person the crosshair is the selection: aim from the screen centre. */
+  private aimFirstPerson(): void {
+    if (!this.renderer.firstPerson) return;
+    this.renderer.hover = this.renderer.centerTile();
+    this.refreshGhost();
+    this.tooltip.classList.add('hidden');
+  }
 
   private tickMove(now: number): void {
     let x = 0;
@@ -688,11 +679,13 @@ class Game implements GameRef {
       x = d.x;
       y = d.y;
     }
-    if (x === this.lastSent.x && y === this.lastSent.y) return;
+    const run = len > 0 && this.keys.has('shift');
+    if (x === this.lastSent.x && y === this.lastSent.y && run === this.lastRun) return;
     if (now - this.moveSentAt < 60) return;
     this.moveSentAt = now;
     this.lastSent = { x, y };
-    this.send({ t: 'move', dx: x, dy: y });
+    this.lastRun = run;
+    this.send({ t: 'move', dx: x, dy: y, run });
   }
 }
 

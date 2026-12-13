@@ -243,9 +243,9 @@ export class UI {
     const dig = this.game.digMode;
     this.buildHint.classList.toggle('hidden', !def && !dig);
     if (def) this.buildHintText.textContent = `Placing ${def.name} — click the map`;
-    else if (dig === 'dig') this.buildHintText.textContent = 'Digging — tap the ground near you';
-    else if (dig === 'fill') this.buildHintText.textContent = 'Filling — tap a hole to fill it, or open ground to place a dirt block (1 soil per layer, max 2)';
-    else if (dig === 'plant') this.buildHintText.textContent = 'Planting — tap open ground (1 sapling per tree)';
+    else if (dig === 'dig') this.buildHintText.textContent = 'Digging — click the ground near you';
+    else if (dig === 'fill') this.buildHintText.textContent = 'Filling — click a hole to fill it, or open ground to place a soil block (1 soil per block, same height)';
+    else if (dig === 'plant') this.buildHintText.textContent = 'Planting — click open ground (1 sapling per tree)';
   }
 
   toast(text: string, kind: 'good' | 'bad' | 'info' = 'info'): void {
@@ -604,7 +604,7 @@ export class UI {
     });
     const plantBtn = h('button', 'chip-btn', `🌱 Plant (${saplings})`);
     plantBtn.type = 'button';
-    plantBtn.title = 'Plant sapling (P)';
+    plantBtn.title = 'Plant a sapling';
     plantBtn.addEventListener('click', () => {
       this.game.setPanel(null);
       this.game.setDigMode('plant');
