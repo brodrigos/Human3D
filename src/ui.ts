@@ -584,7 +584,7 @@ export class UI {
       h(
         'div',
         'row-note',
-        'Cutting a tree gives wood and 3 saplings. It does not grow back: plant a sapling to grow another. Stone and ore do not come back either. Digging lowers the ground. Filling raises it: a hole goes back up, and the grass gets a pile of dirt.',
+        'Cutting a tree gives wood and 3 saplings. It does not grow back: plant a sapling to grow another. Stone and ore do not come back either. Digging lowers the ground. Filling raises it: a hole goes back up, and open ground gets a soil block.',
       ),
     );
     const terrain = h('div', 'btn-grid');

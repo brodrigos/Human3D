@@ -119,7 +119,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 
 ### Touch (iPhone)
 
-- Tap a resource or a building to use it. Movement uses a keyboard.
+- Tap a resource or a building to use it. Movement needs a physical keyboard; this release has no on-screen movement controls.
 - Drag to look around in first person, pan in third person, and pinch to zoom.
 - The **Craft**, **Build**, **Dig**, **Plant**, **Boat**, **Rotate**, **Chat** and **?** buttons are on screen.
 - The **First person** button and `P` switch between first and third person in both directions.
@@ -137,7 +137,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 ### Trees, stones and saplings
 
 - A cut tree gives 2 Wood, 1 Stick and 3 Saplings. It does not grow back.
-- Open the **Dig** panel and choose **Plant**, then click empty grass, forest or hill. It costs 1 sapling and a tree grows. Trees are now at least 3× taller than the player.
+- Open the **Dig** panel and choose **Plant**, then click empty grass, forest or hill. It costs 1 sapling and a tree grows. Trees are now at least 3× taller than before.
 - You cannot plant in a hole: fill it first.
 - Loose stone, coal, copper and iron also do not come back after you take them.
 
@@ -205,6 +205,6 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 ## Versions
 
-- **v0.3.0** — keyboard-only movement with `Shift` to run and `Space` to jump, a smoother first-person camera and `P` to switch views in both directions, the crosshair as the selection in first person, swimming into the water, digging the sea floor, stackable soil blocks of one height, and trees at least 3× taller than the player.
+- **v0.3.0** — keyboard-only movement with `Shift` to run and `Space` to jump, a smoother first-person camera and `P` to switch views in both directions, the crosshair as the selection in first person, swimming into the water, digging the sea floor, stackable soil blocks of one height, and trees at least 3× taller than before.
 - **v0.2.0** — smooth terrain with slopes instead of tile walls, a first-person camera with mouse look and a camera button, tree hover names by species (Pine, Oak, Palm), and the CC0 3D Valley models for the environment.
 - **v0.1.0** — first 3D release: perspective camera, 3D terrain with cliffs and pits, water with depth and foam, sky with sun, moon and stars, real-time shadows, torch and fire light, CC0 trees, rocks, resources, buildings, players and boat, day/night cycle, and the original shared world, crafting, building, digging and chat.

@@ -886,7 +886,7 @@ export class Room {
       return;
     }
     if (this.cuts[i] < 0) {
-      this.toast(p, 'There is a dirt block there. Dig it first.', 'bad');
+      this.toast(p, 'There is a soil block there. Dig it first.', 'bad');
       return;
     }
     if (this.structAt(x, y)) {
@@ -1014,7 +1014,7 @@ export class Room {
     this.refreshWalk(x, y);
     this.toast(
       p,
-      next === 0 ? 'Ground filled.' : next < 0 ? 'Dirt block placed.' : 'One more layer of soil.',
+      next === 0 ? 'Ground filled.' : next < 0 ? 'Soil block placed.' : 'One more layer of soil.',
       'good',
     );
   }
