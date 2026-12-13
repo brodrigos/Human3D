@@ -140,6 +140,26 @@ class Game implements GameRef {
     return this.renderer.rotation;
   }
 
+  /** Switch between the third-person view and the eye-level view. */
+  toggleFirstPerson(): void {
+    if (!this.joined) return;
+    const on = !this.renderer.firstPerson;
+    this.renderer.setFirstPerson(on);
+    this.ui.syncCamera();
+    this.tooltip.classList.add('hidden');
+    this.renderer.hover = null;
+    this.renderer.ghost = null;
+    if (on) {
+      this.toast('First person. Move the mouse to look. Press P to return.', 'info');
+    } else {
+      this.toast('Third person.', 'info');
+    }
+  }
+
+  isFirstPerson(): boolean {
+    return this.renderer.firstPerson;
+  }
+
   setPanel(panel: PanelState | null): void {
     this.digMode = null;
     if (panel) this.setPlacement(null);
@@ -239,7 +259,9 @@ class Game implements GameRef {
       } else if (k === 'r') {
         this.setDigMode('fill');
       } else if (k === 'p') {
-        this.setDigMode('plant');
+        // P exits the eye-level view. In third person it still plants.
+        if (this.renderer.firstPerson) this.toggleFirstPerson();
+        else this.setDigMode('plant');
       } else if (k === 'v') {
         this.toggleBoat();
       } else if (k === 'q') {
@@ -273,6 +295,17 @@ class Game implements GameRef {
       const rect = this.canvas.getBoundingClientRect();
       this.mouse = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       if (!this.joined) return;
+      if (this.renderer.firstPerson) {
+        this.renderer.look(e.movementX ?? 0, e.movementY ?? 0);
+        const cx = rect.width / 2;
+        const cy = rect.height / 2;
+        this.mouse = { x: cx, y: cy };
+        const tile = this.renderer.screenToTile(cx, cy);
+        this.renderer.hover = tile;
+        this.refreshGhost();
+        this.tooltip.classList.add('hidden');
+        return;
+      }
       const tile = this.renderer.screenToTile(this.mouse.x, this.mouse.y);
       // A canopy belongs to its tree: hover the leaves and the tree lights up.
       // During build/dig the ground tile wins, so the ghost stays on the map.
@@ -316,6 +349,20 @@ class Game implements GameRef {
         }
         return;
       }
+      if (this.renderer.firstPerson) {
+        // The mouse looks around; actions use the crosshair in the centre.
+        if (e.button === 1) return;
+        const rect = this.canvas.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        if (e.button === 2) {
+          this.gotoAt(cx, cy);
+          return;
+        }
+        if (e.button !== 0) return;
+        this.pointerAction(cx, cy);
+        return;
+      }
       if (e.button === 1) {
         e.preventDefault();
         this.panning = { x: e.clientX, y: e.clientY };
@@ -349,6 +396,12 @@ class Game implements GameRef {
         this.renderer.panBy(e.clientX - this.panning.x, e.clientY - this.panning.y);
         this.panning = { x: e.clientX, y: e.clientY };
         return;
+      }
+      if (this.renderer.firstPerson && e.pointerType === 'touch') {
+        const prev = this.touchPoints.get(e.pointerId);
+        if (prev && this.touchPoints.size === 1) {
+          this.renderer.look(e.clientX - prev.x, e.clientY - prev.y);
+        }
       }
       if (e.pointerType !== 'touch') return;
       if (!this.touchPoints.has(e.pointerId)) return;
@@ -514,7 +567,7 @@ class Game implements GameRef {
   private updateTooltip(): void {
     const el = this.tooltip;
     const tile = this.renderer.hover;
-    if (!tile || this.placement || this.digMode || this.ui.chatFocused()) {
+    if (this.renderer.firstPerson || !tile || this.placement || this.digMode || this.ui.chatFocused()) {
       el.classList.add('hidden');
       return;
     }
@@ -536,7 +589,7 @@ class Game implements GameRef {
       const locked = !!def.tool && tier < def.tier;
       const title = document.createElement('div');
       title.className = 'tt-title';
-      title.textContent = def.name;
+      title.textContent = node.type === 'tree' ? this.renderer.treeLabel(node) : def.name;
       el.append(title);
       const sub = document.createElement('div');
       sub.className = locked ? 'tt-bad' : 'tt-sub';

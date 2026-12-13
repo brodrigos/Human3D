@@ -1,6 +1,6 @@
 # Human3D
 
-A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared world, the server and the rules are the same; the client now draws a perspective 3D world with real terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. There are no external 3D assets: every model is made from Babylon primitives.
+A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared world, the server and the rules are the same; the client now draws a perspective 3D world with smooth terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. The environment models are CC0 assets from [3D Valley](https://3dvalley.com/library), bundled in `public/models/`; the game downloads nothing at runtime and falls back to Babylon primitives if a model fails to load.
 
 ![The coast at noon](docs/screenshot.png)
 
@@ -25,9 +25,9 @@ A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down san
 
 ## Differences from the original
 
-- The 2.5D canvas renderer is replaced by a Babylon.js 3D scene (`src/render3d.ts`) and a library of primitive models (`src/models3d.ts`).
+- The 2.5D canvas renderer is replaced by a Babylon.js 3D scene (`src/render3d.ts`), a loader for the CC0 models (`src/assets3d.ts`) and primitive fallbacks (`src/models3d.ts`).
 - The server, the shared simulation, the UI, the crafting and the rules are reused from the original.
-- The terrain is drawn as 3D tiles with cliffs, pits and a water surface with depth-based color and foam.
+- The terrain is a continuous smooth surface with slopes, pits and a water surface with depth-based color and foam.
 - The original's 2.5D-only effects (for example, torch shadows shaped like trees) are replaced by real-time sun shadows and a point-light torch.
 - The camera is perspective instead of isometric, so the same controls feel different: the wheel zooms, the middle button pans and `Q` turns the view.
 
@@ -108,9 +108,10 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 | `B` | Build |
 | `E` | Dig mode |
 | `R` | Fill mode |
-| `P` | Plant mode |
 | `V` | Get in or out of the boat |
 | `Q` | Turn the camera 90° |
+| `First person` button | Switch to eye level; the mouse looks around and the crosshair aims |
+| `P` | Plant a sapling · in first person, return to the third-person view |
 | `Enter` | Chat |
 | `Esc` | Close panel or cancel |
 | `H` | Help |
@@ -120,6 +121,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 - Tap the ground to walk there, or tap a resource to gather it.
 - Drag to pan the camera and pinch to zoom.
 - The **Craft**, **Build**, **Dig**, **Plant**, **Boat**, **Rotate**, **Chat** and **?** buttons are on screen.
+- The **First person** button switches the camera. Use `P` to return to the third-person view.
 
 ### Digging and finding ore
 
@@ -156,7 +158,8 @@ index.html          Game page and interface text
 src/                Client
   main.ts           Entry point, player input, network and modes
   render3d.ts        Babylon.js scene: terrain chunks, water, sky, lights, camera
-  models3d.ts       Primitive models: trees, rocks, resources, buildings, players, boat
+  assets3d.ts       Loads the CC0 GLB models and converts their materials
+  models3d.ts       Models and fallbacks: trees, rocks, resources, buildings, players, boat
   state.ts          Local state and application of server ticks
   ui.ts             Panels, hotbar, chat, toasts and help
   net.ts            WebSocket with reconnect
@@ -172,6 +175,7 @@ shared/             Code shared by both sides
   types.ts          Types and client/server messages
   worldgen.ts       World generation, relief and buried seams
 docs/               Screenshots used in this README
+public/models/      CC0 GLB models from 3D Valley
 ```
 
 The server has the last word: the client only asks for actions and draws the state it gets, at 15 ticks per second.
@@ -196,7 +200,9 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 - Original game, server and rules: [human](https://github.com/brodrigos/human) by [brodrigos](https://github.com/brodrigos).
 - 3D client: this repository, built with [Babylon.js](https://www.babylonjs.com/).
+- Environment models: [3D Valley](https://3dvalley.com/library), CC0. The packs are by [Quaternius](https://quaternius.com/) (trees, stump, chest), [Kenney](https://kenney.nl/) (rocks, resources, buildings, boat) and OpenGameArt (clay jar).
 
 ## Versions
 
-- **v0.1.0** — first 3D release: perspective camera, 3D terrain with cliffs and pits, water with depth and foam, sky with sun, moon and stars, real-time shadows, torch and fire light, primitive trees, rocks, resources, buildings, players and boat, day/night cycle, and the original shared world, crafting, building, digging and chat.
+- **v0.2.0** — smooth terrain with slopes instead of tile walls, a first-person camera with mouse look and a camera button, tree hover names by species (Pine, Oak, Palm), and the CC0 3D Valley models for the environment.
+- **v0.1.0** — first 3D release: perspective camera, 3D terrain with cliffs and pits, water with depth and foam, sky with sun, moon and stars, real-time shadows, torch and fire light, CC0 trees, rocks, resources, buildings, players and boat, day/night cycle, and the original shared world, crafting, building, digging and chat.

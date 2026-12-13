@@ -492,6 +492,48 @@ body {
   font-family: var(--font);
 }
 
+#crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  display: none;
+  z-index: 24;
+  pointer-events: none;
+}
+
+#crosshair::before,
+#crosshair::after {
+  content: '';
+  position: absolute;
+  background: rgba(247, 239, 223, 0.9);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+#crosshair::before {
+  left: 4px;
+  top: 0;
+  width: 2px;
+  height: 10px;
+}
+
+#crosshair::after {
+  left: 0;
+  top: 4px;
+  width: 10px;
+  height: 2px;
+}
+
+#app.first-person #crosshair {
+  display: block;
+}
+
+#app.first-person #game {
+  cursor: none;
+}
+
 #touch-actions {
   position: absolute;
   display: none;

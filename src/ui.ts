@@ -42,6 +42,8 @@ export interface GameRef {
   rotateView(step?: number): void;
   /** View rotation in 90° steps (0..3). */
   viewRotation(): number;
+  toggleFirstPerson(): void;
+  isFirstPerson(): boolean;
   setPanel(panel: PanelState | null): void;
   toast(text: string, kind?: 'good' | 'bad' | 'info'): void;
 }
@@ -111,6 +113,7 @@ export class UI {
     });
     // The clock is right before the first join, not only after it.
     this.updateClock(performance.now());
+    this.syncCamera();
   }
 
   // ---------- fixed events ----------
@@ -200,6 +203,15 @@ export class UI {
       this.game.setPlacement(null);
       this.game.setDigMode(null);
     });
+    document.getElementById('camera-btn')?.addEventListener('click', () => this.game.toggleFirstPerson());
+  }
+
+  /** The camera button says what the next click does. */
+  syncCamera(): void {
+    const on = this.game.isFirstPerson();
+    const btn = document.getElementById('camera-btn');
+    if (btn) btn.textContent = on ? 'Third person (P)' : 'First person';
+    document.getElementById('app')?.classList.toggle('first-person', on);
   }
 
   toggleHelp(force?: boolean): void {

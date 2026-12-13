@@ -14,6 +14,7 @@
     <div id="app">
       <canvas id="game"></canvas>
       <div id="vignette"></div>
+      <div id="crosshair" aria-hidden="true"></div>
 
       <header id="hud-top">
         <div class="hud-card" id="era-box">
@@ -60,6 +61,7 @@
               aria-label="Turn the map clockwise"
             >↻</button>
           </div>
+          <button id="camera-btn" class="ghost-btn" type="button" title="Switch between first and third person">First person</button>
           <div id="players-list"></div>
         </div>
       </aside>
@@ -114,7 +116,7 @@
             <li><kbd>B</kbd><span>Build</span></li>
             <li><kbd>E</kbd><span>Dig the ground (finds hidden seams)</span></li>
             <li><kbd>R</kbd><span>Fill a hole or place a dirt block (costs soil)</span></li>
-            <li><kbd>P</kbd><span>Plant a sapling (costs 1 sapling)</span></li>
+            <li><kbd>P</kbd><span>Plant a sapling · in first person, return to third person</span></li>
             <li><kbd>V</kbd><span>Get in / out of the boat (needs a boat)</span></li>
             <li><kbd>Q</kbd><span>Turn the camera 90° (or use the minimap buttons)</span></li>
             <li><kbd>Middle drag</kbd><span>Move the view over the land (walk to come back)</span></li>

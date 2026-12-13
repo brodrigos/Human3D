@@ -1,6 +1,6 @@
 /**
  * Human3D renderer. The server stays the same as the 2D game; this file turns
- * its tile world into a 3D scene: stepped terrain with real pits, animated
+ * its tile world into a 3D scene: smooth terrain with real pits, animated
  * water, trees, ore, buildings, players, a sun with shadows and a day/night
  * cycle with a torch.
  */
@@ -43,7 +43,9 @@ import {
 } from '../shared/types.ts';
 import { dayHour } from './daylight.ts';
 import type { ClientState } from './state.ts';
+import { loadGameModels, type GameModels, type StructureModels } from './assets3d.ts';
 import {
+  applyGhost,
   createAvatar,
   createDecoAssets,
   createFlameSystem,
@@ -71,17 +73,6 @@ const TOP_PALETTE: Record<number, string[]> = {
   [TILE_DESERT]: ['#cfb27e', '#c7aa76', '#d5b988', '#c2a26d'],
   [TILE_SNOW]: ['#eef4f6', '#e7eef1', '#f6fafb', '#e1e9ec'],
   [TILE_WATER]: ['#4b665e', '#44615a', '#526d64', '#3f5a55'],
-};
-
-const WALL_PALETTE: Record<number, string> = {
-  [TILE_SAND]: '#bda578',
-  [TILE_GRASS]: '#6f573c',
-  [TILE_FOREST]: '#5e4a34',
-  [TILE_HILL]: '#6a563c',
-  [TILE_ROCK]: '#77766f',
-  [TILE_DESERT]: '#b3946a',
-  [TILE_SNOW]: '#d6e0e2',
-  [TILE_WATER]: '#3f5a55',
 };
 
 const SOIL = '#6f573c';
@@ -292,6 +283,7 @@ export class Renderer3D {
   ghost: { kind: string; x: number; y: number; valid: boolean } | null = null;
   rotation = 0;
   detached = false;
+  firstPerson = false;
 
   private engine: Engine;
   private cam: ArcRotateCamera;
@@ -299,6 +291,11 @@ export class Renderer3D {
   private canvas: HTMLCanvasElement;
   private mats: GameMats;
   private deco: DecoAssets;
+  private structureAssets: StructureModels = {};
+  private avatarAssets: { boat?: Mesh } = {};
+  private hasStumpModel = false;
+  private hasSticksModel = false;
+  private hasClayModel = false;
 
   private chunks = new Map<string, ChunkRecord>();
   private lastTerrainVer = -1;
@@ -400,6 +397,121 @@ export class Renderer3D {
     this.dust = this.createDustSystem();
     this.updateDaylight(performance.now());
     this.scene.render();
+
+    void loadGameModels(this.scene)
+      .then((models) => this.applyModels(models))
+      .catch((error) => console.warn('[assets] could not load the 3D Valley models', error));
+  }
+
+  private applyModels(models: GameModels): void {
+    this.hasStumpModel = !!models.stump;
+    this.hasSticksModel = !!models.sticks;
+    this.hasClayModel = !!models.clay;
+    if (models.pine) this.deco.pineTree = models.pine;
+    if (models.oak) this.deco.oakTree = models.oak;
+    if (models.palm) this.deco.palmTree = models.palm;
+    if (models.stump) this.deco.stump = models.stump;
+    if (models.stone) this.deco.stone = models.stone;
+    if (models.coal) this.deco.coal = models.coal;
+    if (models.copper) this.deco.copper = models.copper;
+    if (models.iron) this.deco.iron = models.iron;
+    if (models.sticks) this.deco.sticks = models.sticks;
+    if (models.fiber) this.deco.fiber = models.fiber;
+    if (models.clay) this.deco.clay = models.clay;
+    this.structureAssets = models.structures;
+    this.avatarAssets = models.avatar;
+
+    const oldAll = [...this.deco.all];
+    const all: (Mesh | undefined)[] = [
+      this.deco.pineTree,
+      this.deco.oakTree,
+      this.deco.palmTree,
+      this.deco.trunk,
+      this.deco.pineLeaf,
+      this.deco.oakLeaf,
+      this.deco.frond,
+      this.deco.coconut,
+      this.deco.stone,
+      this.deco.coal,
+      this.deco.copper,
+      this.deco.iron,
+      this.deco.sticks,
+      this.deco.fiber,
+      this.deco.clay,
+      this.deco.stump,
+    ];
+    this.deco.all = [...new Set(all.filter((mesh): mesh is Mesh => !!mesh))];
+    for (const mesh of this.deco.all) {
+      mesh.isPickable = false;
+      mesh.receiveShadows = true;
+      mesh.thinInstanceEnablePicking = true;
+      mesh.setEnabled(false);
+    }
+    for (const mesh of oldAll) {
+      if (this.deco.all.includes(mesh)) continue;
+      mesh.thinInstanceCount = 0;
+      mesh.setEnabled(false);
+      this.pickTiles.delete(mesh);
+      this.shadow.removeShadowCaster(mesh);
+    }
+
+    const loaded = [
+      models.pine,
+      models.oak,
+      models.palm,
+      models.stump,
+      models.stone,
+      models.coal,
+      models.copper,
+      models.iron,
+      models.sticks,
+      models.fiber,
+      models.clay,
+    ];
+    for (const mesh of loaded) {
+      if (mesh) this.shadow.addShadowCaster(mesh);
+    }
+
+    this.pickTiles.clear();
+    this.decoKey = '';
+    this.decoAt = 0;
+
+    this.ghostNode?.dispose();
+    this.ghostNode = null;
+    this.ghostKind = null;
+    this.ghostValid = null;
+
+    this.resetStructures();
+    this.resetAvatars();
+  }
+
+  private resetStructures(): void {
+    for (const [, node] of this.structures) {
+      for (const mesh of node.getChildMeshes()) {
+        this.glow.removeIncludedOnlyMesh(mesh as Mesh);
+        this.shadow.removeShadowCaster(mesh);
+        mesh.dispose();
+      }
+      node.dispose();
+    }
+    for (const fire of this.fires.values()) {
+      fire.flame?.dispose();
+      fire.smoke?.dispose();
+    }
+    this.structures.clear();
+    this.fires.clear();
+  }
+
+  private resetAvatars(): void {
+    for (const [, rec] of this.avatars) {
+      for (const mesh of rec.avatar.root.getChildMeshes()) {
+        this.glow.removeIncludedOnlyMesh(mesh as Mesh);
+        this.shadow.removeShadowCaster(mesh);
+        mesh.dispose();
+      }
+      rec.avatar.root.dispose();
+    }
+    this.avatars.clear();
   }
 
   // ---------- setup ----------
@@ -566,31 +678,54 @@ export class Renderer3D {
 
   // ---------- public API used by the game ----------
 
-  /** Ground height in scene units at any point of the map (bilinear). */
+  /** Ground height in scene units, on the same four-triangle fan as the mesh. */
   private groundAt(x: number, y: number): number {
     const w = this.state.w;
     const h = this.state.h;
     if (!w || !h) return 1.5;
-    const x0 = Math.floor(x);
-    const y0 = Math.floor(y);
-    const fx = x - x0;
-    const fy = y - y0;
-    const at = (tx: number, ty: number): number => {
-      const cx = clamp(tx, 0, w - 1);
-      const cy = clamp(ty, 0, h - 1);
-      return elevationY(this.state.heights[cy * w + cx] ?? SEA_LEVEL, SEA_LEVEL);
-    };
-    const a = at(x0, y0);
-    const b = at(x0 + 1, y0);
-    const c = at(x0, y0 + 1);
-    const d = at(x0 + 1, y0 + 1);
-    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+    const tx = Math.floor(x);
+    const ty = Math.floor(y);
+    const px = x - tx - 0.5;
+    const py = y - ty - 0.5;
+    const y00 = this.cornerHeight(tx, ty);
+    const y10 = this.cornerHeight(tx + 1, ty);
+    const y11 = this.cornerHeight(tx + 1, ty + 1);
+    const y01 = this.cornerHeight(tx, ty + 1);
+    const center = (y00 + y10 + y11 + y01) / 4;
+    let qx = 0;
+    let qy = 0;
+    let hp = center;
+    let hq = center;
+    let ax = 0;
+    let ay = 0;
+    if (py <= -Math.abs(px)) {
+      // North triangle: centre, c00, c10.
+      ax = -0.5; ay = -0.5; hp = y00;
+      qx = 0.5; qy = -0.5; hq = y10;
+    } else if (px >= Math.abs(py)) {
+      // East triangle: centre, c10, c11.
+      ax = 0.5; ay = -0.5; hp = y10;
+      qx = 0.5; qy = 0.5; hq = y11;
+    } else if (py >= Math.abs(px)) {
+      // South triangle: centre, c11, c01.
+      ax = 0.5; ay = 0.5; hp = y11;
+      qx = -0.5; qy = 0.5; hq = y01;
+    } else {
+      // West triangle: centre, c01, c00.
+      ax = -0.5; ay = 0.5; hp = y01;
+      qx = -0.5; qy = -0.5; hq = y00;
+    }
+    const den = ax * qy - ay * qx;
+    if (Math.abs(den) < 1e-6) return center;
+    const wp = (px * qy - py * qx) / den;
+    const wq = (ax * py - ay * px) / den;
+    return center + wp * (hp - center) + wq * (hq - center);
   }
 
   private tileY(tx: number, ty: number): number {
     const w = this.state.w;
     if (tx < 0 || ty < 0 || tx >= w || ty >= this.state.h) return WATER_SURFACE;
-    return elevationY(this.state.heights[ty * w + tx] ?? SEA_LEVEL, SEA_LEVEL);
+    return this.groundAt(tx + 0.5, ty + 0.5);
   }
 
   focus(x: number, y: number): void {
@@ -630,10 +765,57 @@ export class Renderer3D {
   rotate(step = 1): void {
     this.rotation = (this.rotation + step + 4) % 4;
     this.alphaTarget = Math.PI / 2 - this.rotation * (Math.PI / 2);
+    if (this.firstPerson) this.cam.alpha = this.alphaTarget;
   }
 
   viewRotation(): number {
     return this.rotation;
+  }
+
+  setFirstPerson(on: boolean): void {
+    if (this.firstPerson === on) return;
+    this.firstPerson = on;
+    this.detached = false;
+    if (on) {
+      this.cam.lowerBetaLimit = 0.25;
+      this.cam.upperBetaLimit = 2.9;
+      this.cam.lowerRadiusLimit = 8;
+      this.cam.upperRadiusLimit = 12;
+      this.cam.radius = 10;
+      this.cam.beta = 1.2;
+      this.alphaTarget = this.cam.alpha;
+    } else {
+      this.cam.lowerBetaLimit = 0.5;
+      this.cam.upperBetaLimit = 1.1;
+      this.cam.lowerRadiusLimit = 12;
+      this.cam.upperRadiusLimit = 90;
+      this.cam.beta = 0.78;
+      this.cam.fov = 0.86;
+      this.cam.radius = clamp(this.radiusBase / clamp(this.camera.zoom, 0.7, 1.9), 10, 90);
+      this.alphaTarget = this.cam.alpha;
+    }
+  }
+
+  /** Mouse look in first person. The camera stays at the player's eyes. */
+  look(dx: number, dy: number): void {
+    if (!this.firstPerson) return;
+    const sens = 0.0026;
+    this.cam.alpha += dx * sens;
+    this.cam.beta = clamp(this.cam.beta - dy * sens, 0.3, 2.8);
+  }
+
+  /** One rule for the model and the hover label. */
+  private treeSpecies(node: NodeInfo): 'pine' | 'oak' | 'palm' {
+    const t = this.state.tiles[node.y * this.state.w + node.x];
+    const r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3);
+    return t === TILE_SAND || (t === TILE_GRASS && r < 0.12) ? 'palm' : r < 0.5 ? 'pine' : 'oak';
+  }
+
+  /** The tree's species, shown in the hover tooltip. */
+  treeLabel(node: NodeInfo): string {
+    const species = this.treeSpecies(node);
+    const base = species === 'pine' ? 'Pine' : species === 'oak' ? 'Oak' : 'Palm';
+    return node.gone ? `${base} Stump` : `${base} Tree`;
   }
 
   /** Screen direction (keys) back to the map axes. */
@@ -754,8 +936,14 @@ export class Renderer3D {
     const x1 = Math.min(x0 + CHUNK, w);
     const y1 = Math.min(y0 + CHUNK, h);
     let sig = 2166136261;
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
+    // Corner normals sample one corner further, and a corner averages four
+    // tiles. Hash two extra tiles on every side so seams stay in sync.
+    const sx0 = Math.max(0, x0 - 2);
+    const sy0 = Math.max(0, y0 - 2);
+    const sx1 = Math.min(w, x1 + 2);
+    const sy1 = Math.min(h, y1 + 2);
+    for (let y = sy0; y < sy1; y++) {
+      for (let x = sx0; x < sx1; x++) {
         const i = y * w + x;
         sig = Math.imul(sig ^ Math.round((this.state.heights[i] ?? 0) * 4096), 16777619);
         sig = Math.imul(sig ^ (this.state.tiles[i] ?? 0), 16777619);
@@ -777,6 +965,42 @@ export class Renderer3D {
     return c;
   }
 
+  /** Height at a tile corner. Neighbouring chunks sample the same value. */
+  private cornerHeight(gx: number, gy: number): number {
+    const w = this.state.w;
+    const h = this.state.h;
+    let sum = 0;
+    for (let dy = -1; dy <= 0; dy++) {
+      for (let dx = -1; dx <= 0; dx++) {
+        const tx = clamp(gx + dx, 0, w - 1);
+        const ty = clamp(gy + dy, 0, h - 1);
+        sum += this.state.heights[ty * w + tx] ?? SEA_LEVEL;
+      }
+    }
+    return elevationY(sum / 4, SEA_LEVEL);
+  }
+
+  /** Colour at a tile corner: the average of the four ground tiles that meet. */
+  private cornerColor(gx: number, gy: number): Color3 {
+    const w = this.state.w;
+    const h = this.state.h;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    for (let dy = -1; dy <= 0; dy++) {
+      for (let dx = -1; dx <= 0; dx++) {
+        const tx = clamp(gx + dx, 0, w - 1);
+        const ty = clamp(gy + dy, 0, h - 1);
+        const i = ty * w + tx;
+        const c = this.tileColor(this.state.tiles[i] ?? TILE_GRASS, tx, ty, this.state.cuts[i] ?? 0);
+        r += c.r;
+        g += c.g;
+        b += c.b;
+      }
+    }
+    return new Color3(r / 4, g / 4, b / 4);
+  }
+
   private buildChunk(cx: number, cy: number): Mesh {
     const w = this.state.w;
     const h = this.state.h;
@@ -789,95 +1013,61 @@ export class Renderer3D {
     const colors: number[] = [];
     const indices: number[] = [];
 
-    const push = (
-      ax: number, ay: number, az: number,
-      bx: number, by: number, bz: number,
-      cx2: number, cy2: number, cz: number,
-      dx: number, dy: number, dz: number,
-      nx: number, ny: number, nz: number,
-      c0: Color3, c1: Color3, c2: Color3, c3: Color3,
-    ): void => {
-      const base = positions.length / 3;
-      positions.push(ax, ay, az, bx, by, bz, cx2, cy2, cz, dx, dy, dz);
-      for (let i = 0; i < 4; i++) normals.push(nx, ny, nz);
-      colors.push(c0.r, c0.g, c0.b, 1, c1.r, c1.g, c1.b, 1, c2.r, c2.g, c2.b, 1, c3.r, c3.g, c3.b, 1);
-      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    };
+    const at = (tx: number, ty: number): number =>
+      elevationY(
+        this.state.heights[clamp(ty, 0, h - 1) * w + clamp(tx, 0, w - 1)] ?? SEA_LEVEL,
+        SEA_LEVEL,
+      );
 
-    const level = (tx: number, ty: number): number | null => {
-      if (tx < 0 || ty < 0 || tx >= w || ty >= h) return null;
-      const i = ty * w + tx;
-      return elevationY(this.state.heights[i] ?? SEA_LEVEL, SEA_LEVEL);
+    const normalAt = (gx: number, gy: number): Vector3 =>
+      new Vector3(
+        this.cornerHeight(gx - 1, gy) - this.cornerHeight(gx + 1, gy),
+        2,
+        this.cornerHeight(gx, gy - 1) - this.cornerHeight(gx, gy + 1),
+      ).normalize();
+
+    const pushVertex = (x: number, y: number, z: number, n: Vector3, c: Color3): number => {
+      const index = positions.length / 3;
+      positions.push(x, y, z);
+      normals.push(n.x, n.y, n.z);
+      colors.push(c.r, c.g, c.b, 1);
+      return index;
     };
 
     for (let ty = y0; ty < y1; ty++) {
       for (let tx = x0; tx < x1; tx++) {
         const i = ty * w + tx;
         const t = this.state.tiles[i] ?? TILE_GRASS;
-        const y = elevationY(this.state.heights[i] ?? SEA_LEVEL, SEA_LEVEL);
         const top = this.tileColor(t, tx, ty, this.state.cuts[i] ?? 0);
-        push(
-          tx, y, ty,
-          tx, y, ty + 1,
-          tx + 1, y, ty + 1,
-          tx + 1, y, ty,
-          0, 1, 0,
-          top, top, top, top,
-        );
 
-        const wallBase = Color3.FromHexString(WALL_PALETTE[t] ?? WALL_PALETTE[TILE_GRASS]);
-        const wall = hashTile(tx, ty, 11);
-        const wallTop = wallBase.scale(0.92 + wall * 0.16);
-        const wallBottom = wallTop.scale(0.55);
-        const neighbours: [number, number, number][] = [
-          [tx + 1, ty, 0],
-          [tx - 1, ty, 1],
-          [tx, ty + 1, 2],
-          [tx, ty - 1, 3],
-        ];
-        for (const [nx, ny, side] of neighbours) {
-          let low = level(nx, ny);
-          if (low === null) low = -8;
-          else if (this.state.tiles[ny * w + nx] === TILE_WATER) low = Math.min(low, WATER_SURFACE);
-          if (y - low < 0.02) continue;
-          if (side === 0) {
-            push(
-              tx + 1, low, ty,
-              tx + 1, y, ty,
-              tx + 1, y, ty + 1,
-              tx + 1, low, ty + 1,
-              1, 0, 0,
-              wallBottom, wallTop, wallTop, wallBottom,
-            );
-          } else if (side === 1) {
-            push(
-              tx, low, ty + 1,
-              tx, y, ty + 1,
-              tx, y, ty,
-              tx, low, ty,
-              -1, 0, 0,
-              wallBottom, wallTop, wallTop, wallBottom,
-            );
-          } else if (side === 2) {
-            push(
-              tx + 1, low, ty + 1,
-              tx + 1, y, ty + 1,
-              tx, y, ty + 1,
-              tx, low, ty + 1,
-              0, 0, 1,
-              wallBottom, wallTop, wallTop, wallBottom,
-            );
-          } else {
-            push(
-              tx, low, ty,
-              tx, y, ty,
-              tx + 1, y, ty,
-              tx + 1, low, ty,
-              0, 0, -1,
-              wallBottom, wallTop, wallTop, wallBottom,
-            );
-          }
-        }
+        const c00 = this.cornerColor(tx, ty);
+        const c10 = this.cornerColor(tx + 1, ty);
+        const c11 = this.cornerColor(tx + 1, ty + 1);
+        const c01 = this.cornerColor(tx, ty + 1);
+        const y00 = this.cornerHeight(tx, ty);
+        const y10 = this.cornerHeight(tx + 1, ty);
+        const y11 = this.cornerHeight(tx + 1, ty + 1);
+        const y01 = this.cornerHeight(tx, ty + 1);
+
+        // One centre vertex per tile keeps the tile height exact for trees and
+        // buildings, while the shared corners make a continuous surface.
+        const centerY = (y00 + y10 + y11 + y01) / 4;
+        const centerN = new Vector3(
+          at(tx - 1, ty) - at(tx + 1, ty),
+          2,
+          at(tx, ty - 1) - at(tx, ty + 1),
+        ).normalize();
+        const ci = pushVertex(tx + 0.5, centerY, ty + 0.5, centerN, top);
+        const i00 = pushVertex(tx, y00, ty, normalAt(tx, ty), c00);
+        const i10 = pushVertex(tx + 1, y10, ty, normalAt(tx + 1, ty), c10);
+        const i11 = pushVertex(tx + 1, y11, ty + 1, normalAt(tx + 1, ty + 1), c11);
+        const i01 = pushVertex(tx, y01, ty + 1, normalAt(tx, ty + 1), c01);
+        indices.push(
+          ci, i00, i10,
+          ci, i10, i11,
+          ci, i11, i01,
+          ci, i01, i00,
+        );
       }
     }
 
@@ -1050,17 +1240,33 @@ export class Renderer3D {
 
       if (node.gone) {
         if (node.type === 'tree') {
-          add(this.deco.stump, instanceMatrix(cx, y, cz, yaw, 0.9, 0.85, 0.9), tile);
+          const s = this.hasStumpModel ? 0.5 : 0.9;
+          add(this.deco.stump, instanceMatrix(cx, y, cz, yaw, s, s * 0.95, s), tile);
         }
         continue;
       }
 
       switch (node.type) {
         case 'tree': {
-          const t = this.state.tiles[ty * this.state.w + tx];
-          const species = t === TILE_SAND || (t === TILE_GRASS && r < 0.12) ? 'palm' : r < 0.5 ? 'pine' : 'oak';
+          const species = this.treeSpecies(node);
           const parts: FallPart[] = [];
-          if (species === 'pine') {
+          const tree =
+            species === 'pine'
+              ? this.deco.pineTree
+              : species === 'oak'
+                ? this.deco.oakTree
+                : this.deco.palmTree;
+          if (tree) {
+            const scale =
+              species === 'pine'
+                ? 1.15 + r * 0.25
+                : species === 'oak'
+                  ? 0.95 + r * 0.2
+                  : 1.05 + r * 0.2;
+            const m = instanceMatrix(cx, y, cz, yaw, scale, scale, scale);
+            const index = add(tree, m, tile);
+            parts.push({ mesh: tree, index, base: m });
+          } else if (species === 'pine') {
             const trunkH = 1.7 + r2 * 1.1;
             const s = 0.85 + r * 0.3;
             const trunkM = instanceMatrix(cx, y, cz, yaw, s, trunkH, s);
@@ -1137,15 +1343,19 @@ export class Renderer3D {
           add(mesh, instanceMatrix(cx, y, cz, yaw, s * 1.15, s * 0.9, s * 1.15), tile);
           break;
         }
-        case 'stick':
-          add(this.deco.sticks, instanceMatrix(cx, y, cz, yaw, 1, 1, 1), tile);
+        case 'stick': {
+          const s = this.hasSticksModel ? 2.5 : 1;
+          add(this.deco.sticks, instanceMatrix(cx, y, cz, yaw, s, s, s), tile);
           break;
+        }
         case 'fiber':
           add(this.deco.fiber, instanceMatrix(cx, y, cz, yaw, 1.1, 1, 1.1), tile);
           break;
-        case 'clay':
-          add(this.deco.clay, instanceMatrix(cx, y, cz, yaw, 1, 1, 1), tile);
+        case 'clay': {
+          const s = this.hasClayModel ? 0.7 : 1;
+          add(this.deco.clay, instanceMatrix(cx, y, cz, yaw, s, s, s), tile);
           break;
+        }
         default:
           break;
       }
@@ -1155,11 +1365,14 @@ export class Renderer3D {
       const arr = matrices.get(mesh);
       mesh.thinInstanceCount = 0;
       if (arr && arr.length >= 16) {
+        mesh.setEnabled(true);
         mesh.thinInstanceSetBuffer('matrix', new Float32Array(arr), 16, true);
         mesh.thinInstanceRefreshBoundingInfo(false);
         mesh.isPickable = true;
         this.pickTiles.set(mesh, tiles.get(mesh) ?? []);
       } else {
+        mesh.setEnabled(false);
+        mesh.isPickable = false;
         this.pickTiles.set(mesh, []);
       }
     }
@@ -1174,7 +1387,7 @@ export class Renderer3D {
       seen.add(p.id);
       let rec = this.avatars.get(p.id);
       if (!rec) {
-        const avatar = createAvatar(this.scene, p.name, p.color, this.mats);
+        const avatar = createAvatar(this.scene, p.name, p.color, this.mats, this.avatarAssets);
         for (const m of avatar.root.getChildMeshes()) {
           if (m.name !== 'label') this.shadow.addShadowCaster(m);
         }
@@ -1243,6 +1456,8 @@ export class Renderer3D {
 
       const bob = p.moving ? Math.abs(Math.sin(rec.phase)) * 0.04 : 0;
       rec.avatar.root.position.y = rec.pos.y + bob;
+      // In first person the local body must not block the camera.
+      rec.avatar.root.setEnabled(!(this.firstPerson && p.id === this.state.youId));
 
       if (p.boat) {
         rec.avatar.root.rotation.z = Math.sin(now * 0.002 + p.x) * 0.03;
@@ -1302,7 +1517,7 @@ export class Renderer3D {
       let node = this.structures.get(st.id);
       const y = this.tileY(st.x, st.y);
       if (!node) {
-        node = createStructure(this.scene, st.kind, this.mats);
+        node = createStructure(this.scene, st.kind, this.mats, undefined, this.structureAssets);
         node.position.set(st.x + 0.5, y, st.y + 0.5);
         for (const m of node.getChildMeshes()) {
           if (m.name !== 'cf-flame' && m.name !== 'cf-core' && m.name !== 'fu-glow') {
@@ -1423,14 +1638,14 @@ export class Renderer3D {
     }
     if (!this.ghostNode || this.ghostKind !== g.kind) {
       this.ghostNode?.dispose();
-      this.ghostNode = createStructure(this.scene, g.kind, this.mats, 'valid');
+      this.ghostNode = createStructure(this.scene, g.kind, this.mats, 'valid', this.structureAssets);
       this.ghostKind = g.kind;
       this.ghostValid = null;
     }
     if (this.ghostValid !== g.valid) {
       this.ghostValid = g.valid;
       const m = g.valid ? this.mats.ghostOk : this.mats.ghostBad;
-      this.ghostNode.getChildMeshes().forEach((mesh) => (mesh.material = m));
+      this.ghostNode.getChildMeshes().forEach((mesh) => applyGhost(mesh as Mesh, m, this.scene));
     }
     this.ghostNode.position.set(g.x + 0.5, this.tileY(g.x, g.y), g.y + 0.5);
   }
@@ -1479,6 +1694,21 @@ export class Renderer3D {
   // ---------- camera, light, water ----------
 
   private updateCamera(dt: number): void {
+    if (this.firstPerson) {
+      this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
+      const you = this.state.you();
+      if (you) {
+        const eye = you.boat ? WATER_SURFACE + 1.3 : this.groundAt(you.x, you.y) + 1.62;
+        const sinB = Math.sin(this.cam.beta);
+        const cosB = Math.cos(this.cam.beta);
+        const fx = -Math.cos(this.cam.alpha) * sinB;
+        const fy = -cosB;
+        const fz = -Math.sin(this.cam.alpha) * sinB;
+        this.cam.radius = 10;
+        this.cam.target.set(you.x + fx * 10, eye + fy * 10, you.y + fz * 10);
+      }
+      return;
+    }
     const zoomTarget = clamp(this.camera.zoom, 0.7, 1.9);
     const radius = clamp(this.radiusBase / zoomTarget, 10, 90);
     this.cam.radius += (radius - this.cam.radius) * Math.min(1, dt * 8);

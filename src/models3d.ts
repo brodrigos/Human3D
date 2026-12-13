@@ -1,7 +1,7 @@
 /**
- * 3D assets of Human3D: every model is built from Babylon primitives, so the
- * game has no external asset to download. Trees, rocks, structures, players,
- * the boat and the fire particles all come from this file.
+ * 3D assets of Human3D. The environment models come from the CC0 library at
+ * 3dvalley.com and are loaded by assets3d.ts; this file keeps the primitive
+ * fallbacks, the fire particles, the player and the small props.
  */
 import {
   Color3,
@@ -10,6 +10,7 @@ import {
   Matrix,
   Mesh,
   MeshBuilder,
+  MultiMaterial,
   ParticleSystem,
   Quaternion,
   Scene,
@@ -18,6 +19,7 @@ import {
   TransformNode,
   Vector3,
 } from '@babylonjs/core';
+import type { AvatarModels, StructureModels } from './assets3d.ts';
 
 /** World units per 1.0 of elevation. The sea surface is y = 0. */
 export const H_SCALE = 16;
@@ -190,6 +192,10 @@ export interface DecoAssets {
   oakLeaf: Mesh;
   frond: Mesh;
   coconut: Mesh;
+  /** Single-mesh models loaded from 3D Valley, when available. */
+  pineTree?: Mesh;
+  oakTree?: Mesh;
+  palmTree?: Mesh;
   stone: Mesh;
   coal: Mesh;
   copper: Mesh;
@@ -380,6 +386,111 @@ export interface StructureVisual extends TransformNode {
   } | null;
 }
 
+export function applyGhost(mesh: Mesh, ghostMat: StandardMaterial, scene: Scene): void {
+  if (mesh.material instanceof MultiMaterial) {
+    // Cache one preview material per mesh and colour, so moving the ghost
+    // around does not add a new material on every tile.
+    const name = `${mesh.name}-ghost-${ghostMat.name}`;
+    const found = scene.getMaterialByName(name);
+    let material = found instanceof MultiMaterial ? found : null;
+    if (!material) {
+      material = new MultiMaterial(name, scene);
+      for (let i = 0; i < mesh.material.subMaterials.length; i++) {
+        material.subMaterials.push(ghostMat);
+      }
+    }
+    mesh.material = material;
+  } else {
+    mesh.material = ghostMat;
+  }
+  mesh.receiveShadows = false;
+}
+
+/**
+ * A building made from one of the loaded 3D Valley models. The primitive
+ * version below stays as a fallback for a failed download.
+ */
+function createAssetStructure(
+  scene: Scene,
+  kind: string,
+  mats: GameMats,
+  assets: StructureModels,
+  ghost?: 'valid' | 'invalid',
+): StructureVisual | null {
+  const root = new TransformNode(`structure-${kind}`, scene) as StructureVisual;
+  const parts: Mesh[] = [];
+
+  const addPart = (mesh: Mesh | null): Mesh | null => {
+    if (!mesh) return null;
+    mesh.parent = root;
+    mesh.isPickable = false;
+    mesh.receiveShadows = true;
+    parts.push(mesh);
+    return mesh;
+  };
+
+  const add = (source: Mesh | undefined, scale: number, rotY = 0, sy = scale): Mesh | null => {
+    if (!source) return null;
+    const mesh = source.clone(`${kind}-${source.name}`, root, true);
+    if (!mesh) return null;
+    mesh.setEnabled(true);
+    mesh.scaling.set(scale, sy, scale);
+    mesh.rotation.y = rotY;
+    mesh.position.set(0, 0, 0);
+    return addPart(mesh);
+  };
+
+  let built = false;
+  if (kind === 'campfire' && assets.campfireLogs) {
+    built = !!add(assets.campfireLogs, 2.4);
+    add(assets.campfireStones, 2.2);
+    const ember = addPart(cylinder('cf-ember', 0.1, 0.34, 0.34, scene, 8));
+    if (ember) {
+      ember.material = mats.ash;
+      ember.position.y = 0.18;
+    }
+    const flame = addPart(cylinder('cf-flame', 0.46, 0, 0.26, scene, 8));
+    if (flame) {
+      flame.material = mats.fire;
+      flame.position.y = 0.5;
+    }
+    const core = addPart(cylinder('cf-core', 0.3, 0, 0.14, scene, 8));
+    if (core) {
+      core.material = mats.fireCore;
+      core.position.y = 0.41;
+    }
+    if (built && flame) root.metadata = { fire: flame };
+  } else if (kind === 'workbench' && assets.workbench) {
+    built = !!add(assets.workbench, 3.8);
+  } else if (kind === 'floor' && assets.floor) {
+    built = !!add(assets.floor, 1);
+  } else if (kind === 'wall' && assets.wall) {
+    built = !!add(assets.wall, 1, Math.PI / 2, 1.5);
+  } else if (kind === 'chest' && assets.chest) {
+    built = !!add(assets.chest, 0.7);
+  } else if (kind === 'furnace' && assets.furnace) {
+    built = !!add(assets.furnace, 1.1);
+    const glow = addPart(box('fu-glow', 0.26, 0.18, 0.04, scene));
+    if (glow) {
+      glow.material = mats.fireCore;
+      glow.position.set(0, 0.5, 0.62);
+    }
+    if (built && glow) root.metadata = { mouth: glow };
+  }
+
+  if (!built) {
+    root.dispose();
+    return null;
+  }
+
+  if (ghost) {
+    const ghostMat = ghost === 'valid' ? mats.ghostOk : mats.ghostBad;
+    for (const part of parts) applyGhost(part, ghostMat, scene);
+  }
+
+  return root;
+}
+
 /**
  * One building, in local space: the ground is y = 0 and the tile center is the
  * origin. `ghost` replaces every material with a translucent preview.
@@ -389,7 +500,13 @@ export function createStructure(
   kind: string,
   mats: GameMats,
   ghost?: 'valid' | 'invalid',
+  assets?: StructureModels,
 ): StructureVisual {
+  if (assets) {
+    const assetStructure = createAssetStructure(scene, kind, mats, assets, ghost);
+    if (assetStructure) return assetStructure;
+  }
+
   const root = new TransformNode(`structure-${kind}`, scene) as StructureVisual;
   const parts: Mesh[] = [];
   const add = (m: Mesh, material: StandardMaterial): Mesh => {
@@ -578,7 +695,13 @@ function drawLabel(tex: DynamicTexture, text: string): void {
   tex.update(true);
 }
 
-export function createAvatar(scene: Scene, name: string, color: string, mats: GameMats): Avatar {
+export function createAvatar(
+  scene: Scene,
+  name: string,
+  color: string,
+  mats: GameMats,
+  assets?: AvatarModels,
+): Avatar {
   const root = new TransformNode('avatar', scene);
   const shirt = clothMaterial(scene, color);
 
@@ -677,22 +800,33 @@ export function createAvatar(scene: Scene, name: string, color: string, mats: Ga
   const boat = new TransformNode('boat', scene);
   boat.parent = root;
   boat.setEnabled(false);
-  const hull = sphere('boat-hull', 1, scene, 10);
-  hull.scaling.set(0.62, 0.2, 1.05);
-  hull.position.y = 0.28;
-  hull.parent = boat;
-  hull.material = mats.wood;
-  hull.isPickable = false;
-  const rim = cylinder('boat-rim', 0.16, 0.72, 0.5, scene, 10);
-  rim.position.y = 0.42;
-  rim.parent = boat;
-  rim.material = mats.plankDark;
-  rim.isPickable = false;
-  const seat = box('boat-seat', 0.5, 0.06, 0.2, scene);
-  seat.position.set(0, 0.45, 0.1);
-  seat.parent = boat;
-  seat.material = mats.plank;
-  seat.isPickable = false;
+  if (assets?.boat) {
+    const model = assets.boat.clone('boat-model', boat, true);
+    if (model) {
+      model.setEnabled(true);
+      model.scaling.setAll(0.45);
+      model.rotation.y = Math.PI / 2;
+      model.position.set(0, 0.02, 0);
+      model.isPickable = false;
+    }
+  } else {
+    const hull = sphere('boat-hull', 1, scene, 10);
+    hull.scaling.set(0.62, 0.2, 1.05);
+    hull.position.y = 0.28;
+    hull.parent = boat;
+    hull.material = mats.wood;
+    hull.isPickable = false;
+    const rim = cylinder('boat-rim', 0.16, 0.72, 0.5, scene, 10);
+    rim.position.y = 0.42;
+    rim.parent = boat;
+    rim.material = mats.plankDark;
+    rim.isPickable = false;
+    const seat = box('boat-seat', 0.5, 0.06, 0.2, scene);
+    seat.position.set(0, 0.45, 0.1);
+    seat.parent = boat;
+    seat.material = mats.plank;
+    seat.isPickable = false;
+  }
 
   const label = makeLabel(scene, name);
   label.mesh.position.y = 2.05;
