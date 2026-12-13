@@ -12,7 +12,7 @@ A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down san
 - **Islands and sea**: deep ocean separates the lands. You can swim into the water on foot, or use a boat to cross it faster. You can dig the sea floor and stack soil to make a new shore.
 - **Biomes**: plains, forests, deserts and mountain ranges, each with its own ground color and resources.
 - **3D camera**: a perspective view that follows your character. Zoom with the wheel, drag with the middle mouse button to look around, and press `Q` (or the minimap buttons) to turn the view 90°. The minimap turns with it.
-- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). Fill gives the soil back into a hole, or places a soil block on open ground. Stack blocks as high as your soil allows; every block has the same height. A placed block lifts the ground, so you can walk and stand on it.
+- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). Fill gives the soil back into a hole, or places a soil block on open ground. Stack blocks as high as your soil allows; every block has the same height. A soil block is solid: walk around it, or jump to stand on top.
 - **Buried ore**: hidden coal and copper seams up to 7 cuts deep. The deeper the seam, the more ore it gives. A prospecting sign warns you when a seam is near.
 - **Trees, stones and saplings**: cutting a tree gives wood and 3 saplings, but it does not grow back. A planted sapling becomes a new tree. Loose stone and ore do not come back either.
 - **Crafting chain**: rope, stone hatchet, pickaxe, plank, brick, charcoal, copper bar, wire, hammer and boat.
@@ -101,7 +101,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 | --- | --- |
 | `W A S D` or arrows | Walk (up goes up the screen, also after a view turn) |
 | Hold `Shift` | Run |
-| `Space` | Jump |
+| `Space` | Jump · the body lands on the surface below, also on a soil block |
 | Left click | Gather resource · use building |
 | Wheel | Zoom the 3D camera |
 | Middle drag | Move the view over the land (walk to come back) |
@@ -130,7 +130,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 2. Tap **Dig** (or press `E`) and tap a tile near you. Each hit lowers the ground a little and gives **1 Soil** (or **1 Stone**, on rock ground).
 3. When you dig the first level, a "Sign of ... nearby" warning may appear. Dig the tiles around it to find the seam.
 4. When the cut reaches the depth of the seam, the tile turns into rock and gives the ore: coal or copper.
-5. **Filling** (or `R`) costs 1 Soil. On a hole it gives back one cut. On open ground it places one soil block. You can stack blocks as high as you have soil; each block has the same height. Dig a block to get the soil back.
+5. **Filling** (or `R`) costs 1 Soil. On a hole it gives back one cut. On open ground it places one soil block. You can stack blocks as high as you have soil; each block has the same height. Dig a block to get the soil back. A block is solid: walking into it stops you, and a jump lands on its top. One jump puts you on a single block; stack blocks as steps to go higher.
 6. Each tile takes up to 10 cuts. Cuts and fills use the same block height. You can dig below the water line and into the water floor; a deep pit below sea level looks like a pool.
 7. A deep seam gives more: a seam at depth 3 or more gives 2 ore per tile; at depth 6 or more it gives 3.
 
@@ -205,6 +205,7 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 ## Versions
 
+- **v0.4.0** — a real jump: the body rises, falls with gravity and lands on top of a soil block. Soil blocks are solid boxes now; walking into a taller block stops you, and digging the block under your feet makes you fall. The client and the server share the same ground math.
 - **v0.3.0** — keyboard-only movement with `Shift` to run and `Space` to jump, a smoother first-person camera and `P` to switch views in both directions, the crosshair as the selection in first person, swimming into the water, digging the sea floor, stackable soil blocks of one height, and trees at least 3× taller than before.
 - **v0.2.0** — smooth terrain with slopes instead of tile walls, a first-person camera with mouse look and a camera button, tree hover names by species (Pine, Oak, Palm), and the CC0 3D Valley models for the environment.
 - **v0.1.0** — first 3D release: perspective camera, 3D terrain with cliffs and pits, water with depth and foam, sky with sun, moon and stars, real-time shadows, torch and fire light, CC0 trees, rocks, resources, buildings, players and boat, day/night cycle, and the original shared world, crafting, building, digging and chat.

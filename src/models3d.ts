@@ -21,13 +21,6 @@ import {
 } from '@babylonjs/core';
 import type { AvatarModels, StructureModels } from './assets3d.ts';
 
-/** World units per 1.0 of elevation. The sea surface is y = 0. */
-export const H_SCALE = 16;
-/** Ground height in world units for an elevation value. */
-export function elevationY(h: number, sea: number): number {
-  return (h - sea) * H_SCALE;
-}
-
 const clothCache = new WeakMap<Scene, Map<string, StandardMaterial>>();
 
 function mat(name: string, hex: string, scene: Scene, rough = 0.9): StandardMaterial {

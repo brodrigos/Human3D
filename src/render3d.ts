@@ -29,7 +29,17 @@ import {
   Vector3,
   VertexData,
 } from '@babylonjs/core';
-import { JUMP_HEIGHT, JUMP_MS, SEA_LEVEL, TICK_MS } from '../shared/constants.ts';
+import {
+  BOAT_Y,
+  DIG_STEP,
+  GRAVITY,
+  H_SCALE,
+  JUMP_SPEED,
+  SEA_LEVEL,
+  TICK_MS,
+  WATER_FLOAT_Y,
+} from '../shared/constants.ts';
+import { cornerY, elevationY, groundY } from '../shared/terrain.ts';
 import {
   TILE_DESERT,
   TILE_FOREST,
@@ -40,7 +50,6 @@ import {
   TILE_SNOW,
   TILE_WATER,
   type NodeInfo,
-  type PlayerInfo,
 } from '../shared/types.ts';
 import { dayHour } from './daylight.ts';
 import type { ClientState } from './state.ts';
@@ -54,7 +63,6 @@ import {
   createMaterials,
   createSmokeSystem,
   createStructure,
-  elevationY,
   instanceMatrix,
   type Avatar,
   type DecoAssets,
@@ -356,7 +364,12 @@ export class Renderer3D {
   private alphaTarget = Math.PI / 2;
   private focusTarget = new Vector3(48, 2, 48);
   private readonly radiusBase = 30;
-  private jumpStarted = -1e9;
+  /** Local jump: the body leaves the ground at once, before the server replies. */
+  private localAlt = 0;
+  private localVz = 0;
+  private localAir = false;
+  /** Soil blocks drawn as solid boxes on their tiles. */
+  private mounds: Mesh | null = null;
 
   constructor(canvas: HTMLCanvasElement, state: ClientState) {
     this.canvas = canvas;
@@ -690,53 +703,17 @@ export class Renderer3D {
 
   // ---------- public API used by the game ----------
 
-  /** Ground height in scene units, on the same four-triangle fan as the mesh. */
+  /** Ground height in scene units. The server uses the same shared math. */
   private groundAt(x: number, y: number): number {
-    const w = this.state.w;
-    const h = this.state.h;
-    if (!w || !h) return 1.5;
-    const tx = Math.floor(x);
-    const ty = Math.floor(y);
-    const px = x - tx - 0.5;
-    const py = y - ty - 0.5;
-    const y00 = this.cornerHeight(tx, ty);
-    const y10 = this.cornerHeight(tx + 1, ty);
-    const y11 = this.cornerHeight(tx + 1, ty + 1);
-    const y01 = this.cornerHeight(tx, ty + 1);
-    const center = (y00 + y10 + y11 + y01) / 4;
-    let qx = 0;
-    let qy = 0;
-    let hp = center;
-    let hq = center;
-    let ax = 0;
-    let ay = 0;
-    if (py <= -Math.abs(px)) {
-      // North triangle: centre, c00, c10.
-      ax = -0.5; ay = -0.5; hp = y00;
-      qx = 0.5; qy = -0.5; hq = y10;
-    } else if (px >= Math.abs(py)) {
-      // East triangle: centre, c10, c11.
-      ax = 0.5; ay = -0.5; hp = y10;
-      qx = 0.5; qy = 0.5; hq = y11;
-    } else if (py >= Math.abs(px)) {
-      // South triangle: centre, c11, c01.
-      ax = 0.5; ay = 0.5; hp = y11;
-      qx = -0.5; qy = 0.5; hq = y01;
-    } else {
-      // West triangle: centre, c01, c00.
-      ax = -0.5; ay = 0.5; hp = y01;
-      qx = -0.5; qy = -0.5; hq = y00;
-    }
-    const den = ax * qy - ay * qx;
-    if (Math.abs(den) < 1e-6) return center;
-    const wp = (px * qy - py * qx) / den;
-    const wq = (ax * py - ay * px) / den;
-    return center + wp * (hp - center) + wq * (hq - center);
+    return groundY(this.state.heights, this.state.w, this.state.h, x, y);
   }
 
   private tileY(tx: number, ty: number): number {
     const w = this.state.w;
-    if (tx < 0 || ty < 0 || tx >= w || ty >= this.state.h) return WATER_SURFACE;
+    const h = this.state.h;
+    if (tx < 0 || ty < 0 || tx >= w || ty >= h) return WATER_SURFACE;
+    const i = ty * w + tx;
+    if ((this.state.cuts[i] ?? 0) < 0) return elevationY(this.state.heights[i] ?? SEA_LEVEL);
     return this.groundAt(tx + 0.5, ty + 0.5);
   }
 
@@ -819,39 +796,38 @@ export class Renderer3D {
     this.cam.beta = clamp(this.cam.beta - dy * sens, 0.3, 2.8);
   }
 
-  /** Starts a jump for the local avatar. The server tells the other players. */
+  /** Space: the local body leaves the ground at once; the server runs the same jump. */
   jump(): void {
-    const now = performance.now();
-    if (now - this.jumpStarted < JUMP_MS) return;
-    this.jumpStarted = now;
-  }
-
-  private jumpOffset(elapsed: number): number {
-    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= JUMP_MS) return 0;
-    const t = elapsed / JUMP_MS;
-    return 4 * JUMP_HEIGHT * t * (1 - t);
+    if (this.localAir) return;
+    const you = this.state.you();
+    if (!you || you.boat) return;
+    const local = this.avatars.get(you.id);
+    const x = local ? local.pos.x : you.x;
+    const y = local ? local.pos.z : you.y;
+    this.localAlt = this.surfaceY(x, y, false);
+    this.localVz = JUMP_SPEED;
+    this.localAir = true;
   }
 
   /**
-   * Feet height of a player. In deep water the body floats with the head above
-   * the surface; in shallow water the feet stay on the floor.
+   * Height of the surface under a point, in scene units. A soil block has a
+   * flat top; in deep water the body floats near the surface. The server uses
+   * the same rules for the physics.
    */
-  private playerBaseY(x: number, y: number, boat: boolean): number {
-    if (boat) return WATER_SURFACE + 0.04;
-    const tx = Math.floor(x);
-    const ty = Math.floor(y);
+  private surfaceY(x: number, y: number, boat: boolean): number {
+    if (boat) return BOAT_Y;
     const w = this.state.w;
     const h = this.state.h;
-    if (tx >= 0 && ty >= 0 && tx < w && ty < h && this.state.tiles[ty * w + tx] === TILE_WATER) {
-      // Float with the chest in the water so the head stays visible.
-      return Math.max(this.groundAt(x, y), WATER_SURFACE - 0.75);
-    }
-    return this.groundAt(x, y);
-  }
-
-  private avatarJump(p: PlayerInfo, now: number): number {
-    if (p.id === this.state.youId) return this.jumpOffset(now - this.jumpStarted);
-    return this.jumpOffset(p.jump ?? -1);
+    const tx = Math.floor(x);
+    const ty = Math.floor(y);
+    if (tx < 0 || ty < 0 || tx >= w || ty >= h) return 0;
+    const i = ty * w + tx;
+    const top =
+      (this.state.cuts[i] ?? 0) < 0
+        ? elevationY(this.state.heights[i] ?? SEA_LEVEL)
+        : this.groundAt(x, y);
+    if (this.state.tiles[i] === TILE_WATER) return Math.max(top, WATER_FLOAT_Y);
+    return top;
   }
 
   /** One rule for the model and the hover label. */
@@ -977,10 +953,56 @@ export class Renderer3D {
         this.chunks.set(key, { mesh: this.buildChunk(cx, cy), sig });
       }
     }
+    this.ensureMounds();
     if (now - this.lastDepthAt > 180) {
       this.lastDepthAt = now;
       this.buildCoastTexture();
     }
+  }
+
+  /**
+   * Soil blocks are solid boxes on their tile. The smooth terrain lifts a tile
+   * by only a quarter of a block, so a raised block would look like a bump.
+   */
+  private ensureMounds(): void {
+    const w = this.state.w;
+    const h = this.state.h;
+    if (!w || !h) return;
+    let count = 0;
+    for (let i = 0; i < this.state.cuts.length; i++) if ((this.state.cuts[i] ?? 0) < 0) count++;
+    if (!this.mounds) {
+      const mat = new StandardMaterial('soil-blocks', this.scene);
+      mat.diffuseColor = Color3.FromHexString(SOIL).scale(1.05);
+      mat.specularColor = new Color3(0.04, 0.04, 0.04);
+      mat.ambientColor = Color3.Black();
+      mat.maxSimultaneousLights = 8;
+      const box = MeshBuilder.CreateBox('soil-blocks', { size: 1 }, this.scene);
+      box.material = mat;
+      // A click or the crosshair on a block must aim at its own tile.
+      box.isPickable = true;
+      box.metadata = { ground: true };
+      box.receiveShadows = true;
+      this.shadow.addShadowCaster(box);
+      this.mounds = box;
+    }
+    this.mounds.setEnabled(count > 0);
+    if (!count) return;
+    const data = new Float32Array(count * 16);
+    let k = 0;
+    for (let i = 0; i < this.state.cuts.length; i++) {
+      const cut = this.state.cuts[i] ?? 0;
+      if (cut >= 0 || k >= count) continue;
+      const x = i % w;
+      const y = (i / w) | 0;
+      const top = elevationY(this.state.heights[i] ?? SEA_LEVEL);
+      const bottom = top + cut * DIG_STEP * H_SCALE;
+      const height = Math.max(0.06, top - bottom + 0.03);
+      const m = instanceMatrix(x + 0.5, (top + bottom) / 2, y + 0.5, 0, 1, height, 1);
+      data.set(m.asArray(), k * 16);
+      k++;
+    }
+    this.mounds.thinInstanceSetBuffer('matrix', data, 16, false);
+    this.mounds.thinInstanceRefreshBoundingInfo(false);
   }
 
   private chunkSignature(cx: number, cy: number): number {
@@ -1022,17 +1044,7 @@ export class Renderer3D {
 
   /** Height at a tile corner. Neighbouring chunks sample the same value. */
   private cornerHeight(gx: number, gy: number): number {
-    const w = this.state.w;
-    const h = this.state.h;
-    let sum = 0;
-    for (let dy = -1; dy <= 0; dy++) {
-      for (let dx = -1; dx <= 0; dx++) {
-        const tx = clamp(gx + dx, 0, w - 1);
-        const ty = clamp(gy + dy, 0, h - 1);
-        sum += this.state.heights[ty * w + tx] ?? SEA_LEVEL;
-      }
-    }
-    return elevationY(sum / 4, SEA_LEVEL);
+    return cornerY(this.state.heights, this.state.w, this.state.h, gx, gy);
   }
 
   /** Colour at a tile corner: the average of the four ground tiles that meet. */
@@ -1457,7 +1469,7 @@ export class Renderer3D {
         }
         const torchFlame = avatar.root.getChildMeshes().find((m) => m.name === 'torch-flame');
         if (torchFlame) this.glow.addIncludedOnlyMesh(torchFlame as Mesh);
-        const start = new Vector3(p.x, this.playerBaseY(p.x, p.y, p.boat), p.y);
+        const start = new Vector3(p.x, p.alt, p.y);
         rec = {
           avatar,
           pos: start.clone(),
@@ -1483,9 +1495,10 @@ export class Renderer3D {
         rec.lastBoat = p.boat;
       }
 
-      const target = new Vector3(p.x, this.playerBaseY(p.x, p.y, p.boat), p.y);
-      if (Vector3.Distance(rec.pos, target) > 4) {
-        // Respawn or teleport: do not glide across the map.
+      const target = new Vector3(p.x, p.alt, p.y);
+      if (Math.hypot(rec.pos.x - target.x, rec.pos.z - target.z) > 4) {
+        // Respawn or teleport: do not glide across the map. A fall from a tall
+        // block stays a normal move: only the map position decides this.
         rec.pos.copyFrom(target);
         rec.segStart.copyFrom(target);
         rec.goal.copyFrom(target);
@@ -1503,6 +1516,22 @@ export class Renderer3D {
       }
       const t = Math.max(0, Math.min(1, (now - rec.segAt) / rec.segMs));
       rec.pos.copyFrom(Vector3.Lerp(rec.segStart, rec.goal, t));
+      if (p.id === this.state.youId) {
+        // The local body jumps and falls at once, without waiting for a packet.
+        if (this.localAir) {
+          this.localVz -= GRAVITY * dt;
+          this.localAlt += this.localVz * dt;
+          const surface = this.surfaceY(rec.pos.x, rec.pos.z, p.boat);
+          if (this.localAlt <= surface) {
+            this.localAlt = surface;
+            this.localAir = false;
+            this.localVz = 0;
+          }
+          rec.pos.y = this.localAlt;
+        } else {
+          this.localAlt = rec.pos.y;
+        }
+      }
       rec.avatar.root.position.copyFrom(rec.pos);
 
       if (p.moving) {
@@ -1538,7 +1567,7 @@ export class Renderer3D {
       rec.avatar.armL.rotation.x = -armBase * 0.9;
 
       const bob = p.moving ? Math.abs(Math.sin(rec.phase)) * 0.04 : 0;
-      rec.avatar.root.position.y = rec.pos.y + bob + this.avatarJump(p, now);
+      rec.avatar.root.position.y = rec.pos.y + bob;
       // In first person the local body must not block the camera.
       rec.avatar.root.setEnabled(!(this.firstPerson && p.id === this.state.youId));
 
@@ -1778,18 +1807,16 @@ export class Renderer3D {
   // ---------- camera, light, water ----------
 
   private updateCamera(dt: number): void {
-    const now = performance.now();
     const you = this.state.you();
     const local = you ? this.avatars.get(you.id) : undefined;
     const px = local ? local.pos.x : you?.x ?? 0;
     const pz = local ? local.pos.z : you?.y ?? 0;
-    const baseY = local ? local.pos.y : you ? this.playerBaseY(you.x, you.y, you.boat) : 0;
-    const jump = this.jumpOffset(now - this.jumpStarted);
+    const baseY = local ? local.pos.y : you ? this.surfaceY(you.x, you.y, you.boat) : 0;
 
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
       if (you) {
-        const eye = baseY + (you.boat ? 1.3 : 1.62) + jump;
+        const eye = baseY + (you.boat ? 1.3 : 1.62);
         const sinB = Math.sin(this.cam.beta);
         const cosB = Math.cos(this.cam.beta);
         const fx = -Math.cos(this.cam.alpha) * sinB;
@@ -1809,7 +1836,7 @@ export class Renderer3D {
     this.cam.alpha += diff * Math.min(1, dt * 7);
 
     if (you && !this.detached) {
-      this.focusTarget.set(px, baseY + 0.9 + jump * 0.65, pz);
+      this.focusTarget.set(px, baseY + 0.9, pz);
     }
     const k = Math.min(1, dt * 8);
     this.cam.target.x += (this.focusTarget.x - this.cam.target.x) * k;

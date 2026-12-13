@@ -22,6 +22,8 @@ export const GROW_MARGIN = 24;
 export const SEA_LEVEL = 0.30;
 /** How many pixels of height each 0.1 of relief casts on the Y axis. */
 export const HEIGHT_PX = 330;
+/** World units per 1.0 of elevation. The sea surface is y = 0. */
+export const H_SCALE = 16;
 
 /** How much the ground drops with each dig cut. It is also the height of one soil block. */
 export const DIG_STEP = 0.07;
@@ -51,10 +53,16 @@ export function digHeight(base: number, cuts: number): number {
 export const PLAYER_SPEED = 3.6;
 /** Speed multiplier while Shift is held. */
 export const PLAYER_RUN_SPEED = 1.75;
-/** Length of a jump, in milliseconds. */
-export const JUMP_MS = 650;
-/** Peak height of a jump, in world units. */
-export const JUMP_HEIGHT = 1.15;
+/** Downward acceleration of a body in the air, in world units per second. */
+export const GRAVITY = 22;
+/** Upward speed of a jump: about 1.5 units high, so one soil block is reachable. */
+export const JUMP_SPEED = 8.1;
+/** Rise a walking body climbs without a jump. A soil block is higher than this. */
+export const STEP_UP = 0.4;
+/** Deck height of the boat above the sea surface. */
+export const BOAT_Y = 0.04;
+/** A body in deep water floats with the feet this far below the surface. */
+export const WATER_FLOAT_Y = -0.75;
 /** Distance (in tiles) to start gathering. */
 export const GATHER_RANGE = 1.7;
 /** Distance (in tiles) to open a chest / furnace / workbench. */

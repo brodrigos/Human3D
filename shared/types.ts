@@ -54,8 +54,8 @@ export interface PlayerInfo {
   boat: boolean;
   /** Running with Shift. */
   running?: boolean;
-  /** Milliseconds since the jump started; absent when the player is on the ground. */
-  jump?: number;
+  /** Height of the feet in world units: the ground, a block top or the water. */
+  alt: number;
   act: ActInfo | null;
 }
 

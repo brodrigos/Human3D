@@ -14,16 +14,18 @@ import {
   toolTier,
 } from '../shared/data.ts';
 import {
+  BOAT_Y,
   BUILD_RANGE,
   DIG_RANGE,
   GATHER_RANGE,
+  GRAVITY,
   GROW_BAND,
   GROW_MARGIN,
   MAP_H,
   MAP_W,
   digHeight,
   INTERACT_RANGE,
-  JUMP_MS,
+  JUMP_SPEED,
   MAX_CUT,
   MIN_MOUND,
   MOUND_LIFT,
@@ -31,7 +33,9 @@ import {
   PLAYER_RUN_SPEED,
   PLAYER_SPEED,
   SEA_LEVEL,
+  STEP_UP,
   TICK_MS,
+  WATER_FLOAT_Y,
 } from '../shared/constants.ts';
 import {
   TILE_FOREST,
@@ -51,6 +55,7 @@ import {
   type WelcomeMsg,
   type WorldMsg,
 } from '../shared/types.ts';
+import { elevationY, groundY } from '../shared/terrain.ts';
 import { generateWorld, type World } from '../shared/worldgen.ts';
 
 interface SNode {
@@ -110,8 +115,10 @@ export interface SP {
   boat: boolean;
   /** Shift is held while walking. */
   sprint: boolean;
-  /** Server time of the current jump, or 0. */
-  jumpAt: number;
+  /** Height of the feet in world units. The ground, a block top or the water. */
+  alt: number;
+  /** Upward speed while the body is in the air; 0 on the ground. */
+  vz: number;
   inv: Inventory;
   dirtyInv: boolean;
   lastChat: number;
@@ -389,6 +396,24 @@ export class Room {
     return this.freeAt(x, y, false);
   }
 
+  /**
+   * Height of the surface under a point, in world units. A soil block has a
+   * flat top at its block height; water floats the body near the surface.
+   */
+  private playerSurface(x: number, y: number, boat: boolean): number {
+    if (boat) return BOAT_Y;
+    const w = this.world.w;
+    const h = this.world.h;
+    const tx = Math.floor(x);
+    const ty = Math.floor(y);
+    if (tx < 0 || ty < 0 || tx >= w || ty >= h) return 0;
+    const i = ty * w + tx;
+    const top =
+      this.cuts[i] < 0 ? elevationY(this.world.heights[i]) : groundY(this.world.heights, w, h, x, y);
+    if (this.world.tiles[i] === TILE_WATER) return Math.max(top, WATER_FLOAT_Y);
+    return top;
+  }
+
   /** Free passage for walking or boating. */
   private freeAt(x: number, y: number, boat: boolean): boolean {
     const tx = Math.floor(x);
@@ -465,7 +490,8 @@ export class Room {
       dig: null,
       boat,
       sprint: false,
-      jumpAt: 0,
+      alt: this.playerSurface(x, y, boat),
+      vz: 0,
       inv: saved ? { ...saved.inv } : {},
       dirtyInv: true,
       lastChat: 0,
@@ -515,7 +541,7 @@ export class Room {
       moving: !!p.move || !!p.job || !!p.dig,
       boat: p.boat,
       running: p.sprint && !!p.move,
-      jump: p.jumpAt && Date.now() - p.jumpAt < JUMP_MS ? Date.now() - p.jumpAt : undefined,
+      alt: p.alt,
       act,
     };
   }
@@ -673,12 +699,15 @@ export class Room {
     p.move = { dx: dx / len, dy: dy / len };
   }
 
-  /** A short visual hop. Movement and collision stay on the ground. */
+  /**
+   * A real jump: the feet leave the ground, gravity pulls the body down and
+   * it lands on the surface below, which can be the top of a soil block.
+   */
   jump(p: SP): void {
     if (p.boat) return;
-    const now = Date.now();
-    if (now - p.jumpAt < JUMP_MS) return;
-    p.jumpAt = now;
+    if (p.vz !== 0) return;
+    if (p.alt > this.playerSurface(p.x, p.y, false) + 0.05) return;
+    p.vz = JUMP_SPEED;
   }
 
   /** Gets in or out of the boat. The boat stays in the inventory: it is not lost in the water. */
@@ -693,6 +722,8 @@ export class Room {
       p.x = spot.x;
       p.y = spot.y;
       p.boat = false;
+      p.alt = this.playerSurface(p.x, p.y, false);
+      p.vz = 0;
       this.toast(p, 'You got out of the boat.', 'good');
       return;
     }
@@ -708,6 +739,8 @@ export class Room {
     p.x = spot.x;
     p.y = spot.y;
     p.boat = true;
+    p.alt = this.playerSurface(p.x, p.y, true);
+    p.vz = 0;
     this.toast(p, 'Boat in the water. Sail the sea and press V to get out on an island.', 'good');
   }
 
@@ -1240,6 +1273,8 @@ export class Room {
       p.x += addL;
       p.y += addT;
       if (p.dig) { p.dig.x += addL; p.dig.y += addT; }
+      p.alt = this.playerSurface(p.x, p.y, p.boat);
+      p.vz = 0;
     }
     // ...and the new band resources already come in the right grid.
     for (const n of this.world.nodes) {
@@ -1258,6 +1293,7 @@ export class Room {
       if (p.dig) this.tickDig(p, dt);
       else if (p.job) this.tickJob(p, dt);
       else this.tickIntent(p, dt);
+      this.tickVertical(p, dt);
     }
     this.maybeGrow();
     for (const n of this.nodes.values()) {
@@ -1352,6 +1388,41 @@ export class Room {
     this.step(p, m.dx, m.dy, dt, p.sprint);
   }
 
+  /**
+   * Vertical movement: the feet follow the ground while walking, leave it on a
+   * jump and land on the first surface below, including a soil block top.
+   */
+  private tickVertical(p: SP, dt: number): void {
+    if (p.boat) {
+      p.alt = BOAT_Y;
+      p.vz = 0;
+      return;
+    }
+    const surface = this.playerSurface(p.x, p.y, false);
+    if (p.vz <= 0 && p.alt <= surface + 0.02) {
+      p.alt = surface;
+      p.vz = 0;
+      return;
+    }
+    p.vz -= GRAVITY * dt;
+    p.alt += p.vz * dt;
+    if (p.alt <= surface) {
+      p.alt = surface;
+      p.vz = 0;
+    }
+  }
+
+  /** A soil block is solid: a body only enters it from above. */
+  private soilWall(p: SP, nx: number, ny: number): boolean {
+    if (p.boat) return false;
+    const tx = Math.floor(nx);
+    const ty = Math.floor(ny);
+    if (tx < 0 || ty < 0 || tx >= this.world.w || ty >= this.world.h) return false;
+    const i = ty * this.world.w + tx;
+    if (this.cuts[i] >= 0) return false;
+    return elevationY(this.world.heights[i]) > p.alt + STEP_UP;
+  }
+
   /** Slope (height per tile) in the step direction: >0 uphill, <0 downhill. */
   private slopeAt(x: number, y: number, dx: number, dy: number): number {
     const w = this.world.w;
@@ -1378,15 +1449,18 @@ export class Room {
     const dist = speed * dt * pace;
     const vx = p.dx * dist;
     const vy = p.dy * dist;
+    // A soil block taller than the feet blocks the step: jump to get on top.
+    const free = (nx: number, ny: number): boolean =>
+      this.freeAt(nx, ny, p.boat) && !this.soilWall(p, nx, ny);
     let moved = false;
-    if (this.freeAt(p.x + vx, p.y + vy, p.boat)) {
+    if (free(p.x + vx, p.y + vy)) {
       p.x += vx;
       p.y += vy;
       moved = true;
-    } else if (this.freeAt(p.x + vx, p.y, p.boat)) {
+    } else if (free(p.x + vx, p.y)) {
       p.x += vx;
       moved = true;
-    } else if (this.freeAt(p.x, p.y + vy, p.boat)) {
+    } else if (free(p.x, p.y + vy)) {
       p.y += vy;
       moved = true;
     }
