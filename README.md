@@ -1,6 +1,6 @@
 # Human3D
 
-A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared world, the server and the rules are the same; the client now draws a perspective 3D world with smooth terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. The environment and player models are CC0 assets from [3D Valley](https://3dvalley.com/library), bundled in `public/models/`; the game downloads nothing at runtime and falls back to Babylon primitives if a model fails to load.
+A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared world, the server and the rules are the same; the client now draws a perspective 3D world with smooth terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. The environment models are CC0 assets from [3D Valley](https://3dvalley.com/library) and the player is a CC0 character by [Vuena](https://vuena.itch.io/blocky-characters-free-sample), all bundled in `public/models/`; the game downloads nothing at runtime and falls back to Babylon primitives if a model fails to load.
 
 ![The coast at noon](docs/screenshot.png)
 
@@ -201,7 +201,7 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 - Original game, server and rules: [human](https://github.com/brodrigos/human) by [brodrigos](https://github.com/brodrigos).
 - 3D client: this repository, built with [Babylon.js](https://www.babylonjs.com/).
-- Models: [3D Valley](https://3dvalley.com/library), CC0. The environment packs are by [Quaternius](https://quaternius.com/) (trees, stump, chest), [Kenney](https://kenney.nl/) (rocks, resources, buildings, boat) and OpenGameArt (clay jar). The player is the rigged mannequin of the [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html) by Quaternius, with its walk loop.
+- Models: [3D Valley](https://3dvalley.com/library), CC0. The environment packs are by [Quaternius](https://quaternius.com/) (trees, stump, chest), [Kenney](https://kenney.nl/) (rocks, resources, buildings, boat) and OpenGameArt (clay jar). The player is the hero of the [free low-poly characters](https://github.com/Vuena/free-low-poly-characters-cc0) set by [Vuena](https://vuena.itch.io/), CC0, with its palette texture and its idle, walk and run clips.
 
 ## Versions
 

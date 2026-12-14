@@ -30,8 +30,8 @@ export interface StructureModels {
 export interface AvatarModels {
   boat?: Mesh;
   /**
-   * The rigged mannequin with its walk loop. It keeps the skeleton and the
-   * animation, so every player gets its own instance of the container.
+   * The rigged character with its idle, walk and run clips. It keeps the
+   * skeleton and the animations, so every player gets its own instance.
    */
   player?: AssetContainer;
 }
@@ -79,6 +79,9 @@ function toStandard(source: Material, scene: Scene): Material {
     material.specularColor = new Color3(0.02, 0.02, 0.02);
     material.ambientColor = Color3.Black();
     material.emissiveColor = source.emissiveColor ? source.emissiveColor.clone() : Color3.Black();
+    // The player palette uses a mask: the glow only shows where the mask is
+    // white. Without the texture the whole body would glow.
+    if (source.emissiveTexture) material.emissiveTexture = source.emissiveTexture;
     if (source.albedoTexture) {
       material.diffuseTexture = source.albedoTexture;
       material.diffuseTexture.hasAlpha =
@@ -112,7 +115,8 @@ function tintMaterial(scene: Scene, name: string, hex: string): StandardMaterial
 
 /**
  * The player is animated, so it cannot be baked into one mesh: the container
- * keeps the skeleton and the walk loop, and each avatar instantiates it.
+ * keeps the skeleton, the palette texture and the clips, and each avatar
+ * instantiates it.
  */
 async function loadPlayerModel(scene: Scene): Promise<AssetContainer | null> {
   try {

@@ -5,6 +5,7 @@
  */
 import {
   AnimationGroup,
+  type Bone,
   type InstantiatedEntries,
   Color3,
   Color4,
@@ -640,7 +641,7 @@ export interface Avatar {
   torchFlame: Mesh;
   boat: TransformNode;
   nameTex: DynamicTexture;
-  /** True when the body is the rigged mannequin from player.glb. */
+  /** True when the body is the rigged character from player.glb. */
   animated: boolean;
   setName(name: string): void;
   setBoat(on: boolean): void;
@@ -793,11 +794,13 @@ function createPrimitiveBody(
   return { torso, head, armL, armR, legL, legR, headGroup };
 }
 
-/** The walk loop runs 1.33 s. These rates keep the old walking cadence. */
-const WALK_ANIM_SPEED = 2.2;
-const RUN_ANIM_SPEED = 3.0;
-/** Passing pose of the walk loop: the feet are close and the body is upright. */
-const IDLE_ANIM_AT = 0.25;
+/**
+ * The walk clip runs 1 s and the run clip 0.6 s. These rates match the 3.6 m/s
+ * walk and the 6.3 m/s run of the game, so the feet do not slide.
+ */
+const WALK_ANIM_SPEED = 2.4;
+const RUN_ANIM_SPEED = 1.8;
+const IDLE_ANIM_SPEED = 1;
 
 export function createAvatar(
   scene: Scene,
@@ -811,9 +814,12 @@ export function createAvatar(
 
   let body: PrimitiveBody | null = null;
   let animated = false;
-  let paused = false;
-  let idleFrame = 0;
-  let walk: AnimationGroup | null = null;
+  let active: AnimationGroup | null = null;
+  let idleClip: AnimationGroup | null = null;
+  let walkClip: AnimationGroup | null = null;
+  let runClip: AnimationGroup | null = null;
+  /** The right hand bone holds the torch, so it moves with the arm. */
+  let hand: Bone | null = null;
   const groups: AnimationGroup[] = [];
   const skeletons: Skeleton[] = [];
   const skinMats: StandardMaterial[] = [];
@@ -835,30 +841,35 @@ export function createAvatar(
         groups.push(group);
       }
       skeletons.push(...entries.skeletons);
+      for (const skeleton of entries.skeletons) {
+        hand ??= skeleton.bones.find((bone) => /right_?hand$/i.test(bone.name)) ?? null;
+      }
       for (const mesh of root.getChildMeshes()) {
         mesh.isPickable = false;
         mesh.receiveShadows = true;
         const material = mesh.material;
         if (material instanceof StandardMaterial) {
-          // The shirt takes the player color; the joints stay dark, so the
-          // mannequin still looks like a body and not a flat silhouette.
           skinMats.push(material);
           material.maxSimultaneousLights = 8;
-          material.diffuseColor = /joint/i.test(material.name)
-            ? mats.trousers.diffuseColor.clone()
+          // The palette texture carries the look. A light tint keeps the
+          // player colour readable on the body, without hiding the texture.
+          material.diffuseColor = material.diffuseTexture
+            ? Color3.Lerp(Color3.White(), Color3.FromHexString(color), 0.25)
             : Color3.FromHexString(color);
         }
       }
-      walk = groups.find((group) => /walk/i.test(group.name)) ?? groups[0] ?? null;
-      idleFrame = walk ? walk.from + (walk.to - walk.from) * IDLE_ANIM_AT : 0;
-      if (walk) {
-        // Start once, then hold the passing pose while the body stands still.
-        // goToFrame only sticks while the group is paused.
-        walk.start(true, 0);
-        walk.pause();
-        walk.goToFrame(idleFrame);
-        paused = true;
-      }
+      const pick = (...names: string[]): AnimationGroup | null => {
+        for (const name of names) {
+          const found = groups.find((group) => group.name.toLowerCase().includes(name));
+          if (found) return found;
+        }
+        return null;
+      };
+      idleClip = pick('idle') ?? pick('walk') ?? groups[0] ?? null;
+      walkClip = pick('walk') ?? idleClip;
+      runClip = pick('run') ?? walkClip;
+      active = idleClip;
+      if (active) active.start(true, IDLE_ANIM_SPEED);
     }
   }
   if (!animated) body = createPrimitiveBody(scene, root, mats, shirt);
@@ -868,9 +879,14 @@ export function createAvatar(
   if (body) {
     torch.position.set(0, -0.52, 0.12);
     torch.parent = body.armR;
+  } else if (hand) {
+    // The bone turns the torch with the arm. The handle leaves the fist
+    // upward, so flip it against the hand.
+    torch.parent = hand;
+    torch.position.set(0, -0.02, 0);
+    torch.rotation.set(Math.PI, 0, 0);
   } else {
-    // The mannequin's hand moves with the walk loop. Keep the torch by the
-    // right hand of the idle pose, at the hip.
+    // No hand bone: keep the torch by the right hip.
     torch.position.set(0.29, 0.92, 0.08);
     torch.parent = root;
   }
@@ -919,7 +935,7 @@ export function createAvatar(
   }
 
   const label = makeLabel(scene, name);
-  label.mesh.position.y = animated ? 2.2 : 2.05;
+  label.mesh.position.y = 2.05;
   label.mesh.parent = root;
   label.mesh.visibility = 0.95;
 
@@ -962,26 +978,22 @@ export function createAvatar(
       }
     },
     setMotion(next: AvatarMotion): void {
-      if (!walk || next === motion) return;
+      if (!active || next === motion) return;
       motion = next;
-      if (next === 'air') {
-        // No jump clip in the file: hold the pose the body had.
-        walk.speedRatio = 0;
-        walk.pause();
-        paused = true;
-      } else if (next === 'idle') {
-        walk.speedRatio = 0;
-        walk.pause();
-        walk.goToFrame(idleFrame);
-        paused = true;
-      } else if (paused) {
-        // The loop starts with the feet apart, a natural first step.
-        walk.stop();
-        walk.start(true, next === 'run' ? RUN_ANIM_SPEED : WALK_ANIM_SPEED);
-        paused = false;
-      } else {
-        walk.speedRatio = next === 'run' ? RUN_ANIM_SPEED : WALK_ANIM_SPEED;
+      // No clip for the air: hold the pose the body had when it left the ground.
+      const clip = next === 'air' ? null : next === 'idle' ? idleClip : next === 'walk' ? walkClip : runClip;
+      if (!clip) {
+        active.pause();
+        return;
       }
+      if (active === clip) {
+        clip.speedRatio = next === 'run' ? RUN_ANIM_SPEED : next === 'walk' ? WALK_ANIM_SPEED : IDLE_ANIM_SPEED;
+        if (!clip.isPlaying) clip.play(false);
+        return;
+      }
+      active.stop();
+      active = clip;
+      clip.start(true, next === 'run' ? RUN_ANIM_SPEED : next === 'walk' ? WALK_ANIM_SPEED : IDLE_ANIM_SPEED);
     },
     dispose(): void {
       for (const group of groups) group.dispose();

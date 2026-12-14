@@ -1580,8 +1580,8 @@ export class Renderer3D {
       }
 
       if (rec.avatar.animated) {
-        // The walk loop animates the legs and the arms. Stop it in the air and
-        // stand on the passing pose when the body is still.
+        // The clips animate the body: idle, walk and run. In the air the body
+        // holds the pose it had when it left the ground.
         const surface = this.surfaceY(rec.pos.x, rec.pos.z, p.boat);
         const inAir = p.id === this.state.youId ? this.localAir : p.alt > surface + 0.25;
         rec.avatar.setMotion(p.boat ? 'idle' : inAir ? 'air' : p.moving ? (p.running ? 'run' : 'walk') : 'idle');
@@ -1849,8 +1849,8 @@ export class Renderer3D {
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
       if (you) {
-        // The animated body is 1.83 m tall: its eyes sit near 1.7 m.
-        const eye = baseY + 1.7;
+        // The player body is 1.8 m tall: its eyes sit near 1.65 m.
+        const eye = baseY + 1.65;
         const sinB = Math.sin(this.cam.beta);
         const cosB = Math.cos(this.cam.beta);
         const fx = -Math.cos(this.cam.alpha) * sinB;
