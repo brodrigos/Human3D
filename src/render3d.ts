@@ -11,6 +11,7 @@ import {
   DirectionalLight,
   Effect,
   Engine,
+  Frustum,
   GlowLayer,
   HemisphericLight,
   Matrix,
@@ -81,6 +82,16 @@ const WATER_SURFACE = 0;
 /** Trees are at least three times taller. Narrower growth keeps the view open. */
 const TREE_HEIGHT = 3.15;
 const TREE_WIDTH = 2.15;
+/**
+ * Trees farther than this from the camera focus (in tiles) are not drawn. One
+ * tree is many thousand triangles and a grown map holds thousands of them; at
+ * this distance a tree is a few pixels tall.
+ */
+const TREE_DRAW_RADIUS = 44;
+/** The radius is rebuilt when the camera moves this many tiles, not every step. */
+const TREE_DRAW_STEP = 2;
+/** Room around a tree for the view test: its crown is wider than its tile. */
+const TREE_RADIUS = 3;
 
 const TOP_PALETTE: Record<number, string[]> = {
   [TILE_SAND]: ['#d8c08c', '#cdb282', '#ddc697', '#d2b886'],
@@ -478,6 +489,9 @@ export class Renderer3D {
       mesh.isPickable = false;
       mesh.receiveShadows = true;
       mesh.thinInstanceEnablePicking = true;
+      // Trees and rocks have no glow of their own. Without this the glow layer
+      // draws every one of them a second time for nothing.
+      this.glow.addExcludedMesh(mesh);
       mesh.setEnabled(false);
     }
     for (const mesh of oldAll) {
@@ -1286,13 +1300,34 @@ export class Renderer3D {
       if (node.gone) gone++;
       ids = (ids + node.id) | 0;
     }
-    const key = `${this.state.seed}:${this.state.w}x${this.state.h}:${this.state.nodes.size}:${gone}:${ids}:${this.state.terrainVer}`;
+    const bx = Math.round(this.cam.target.x / TREE_DRAW_STEP);
+    const bz = Math.round(this.cam.target.z / TREE_DRAW_STEP);
+    // The trees follow the view: the key carries the camera pose, so turning or
+    // zooming rebuilds the instance list.
+    const view = `${bx},${bz}:${Math.round(this.cam.alpha * 12)},${Math.round(this.cam.beta * 12)},${Math.round(this.cam.radius)}`;
+    const key = `${this.state.seed}:${this.state.w}x${this.state.h}:${this.state.nodes.size}:${gone}:${ids}:${this.state.terrainVer}:${view}`;
     if (key === this.decoKey) return;
     this.decoKey = key;
     this.buildDecorations();
   }
 
   private buildDecorations(): void {
+    // The tree budget follows the camera: only the trees near the view are
+    // drawn. Everything else stays in the state and comes back when the
+    // camera comes near it.
+    const focusX = this.cam.target.x;
+    const focusZ = this.cam.target.z;
+    const reach = TREE_DRAW_RADIUS * TREE_DRAW_RADIUS;
+    // The view is a wedge, not the whole circle around the player, and a thin
+    // instance mesh culls nothing on its own: every instance in its buffer is
+    // sent to the GPU. The six planes keep the far sides of the map out.
+    const planes = Frustum.GetPlanes(this.cam.getTransformationMatrix());
+    const inView = (x: number, y: number, z: number): boolean => {
+      for (const p of planes) {
+        if (p.normal.x * x + p.normal.y * y + p.normal.z * z + p.d < -TREE_RADIUS) return false;
+      }
+      return true;
+    };
     const matrices = new Map<Mesh, number[]>();
     const tiles = new Map<Mesh, { x: number; y: number }[]>();
     const add = (mesh: Mesh, m: Matrix, tile: { x: number; y: number }): number => {
@@ -1326,6 +1361,13 @@ export class Renderer3D {
       const r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3);
       const r2 = hashTile((node.id / 31) | 0, node.id & 0xffff, 5);
       const yaw = r2 * Math.PI * 2;
+
+      if (node.type === 'tree') {
+        const dx = cx - focusX;
+        const dz = cz - focusZ;
+        if (dx * dx + dz * dz > reach) continue;
+        if (!inView(cx, y + 2, cz)) continue;
+      }
 
       if (node.gone) {
         if (node.type === 'tree') {

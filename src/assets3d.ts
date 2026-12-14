@@ -9,11 +9,14 @@ import {
   Color3,
   LoadAssetContainerAsync,
   Material,
+  Matrix,
   Mesh,
   MultiMaterial,
   PBRMaterial,
+  Quaternion,
   Scene,
   StandardMaterial,
+  Vector3,
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 
@@ -57,6 +60,8 @@ const MODELS = `${import.meta.env.BASE_URL}models/`;
 interface LoadOptions {
   name: string;
   tint?: string;
+  /** Height in metres the model must have, with its base on the ground. */
+  height?: number;
 }
 
 /** Converts a glTF PBR material to the StandardMaterial the scene uses. */
@@ -187,6 +192,21 @@ async function loadModel(
       for (let i = 0; i < count; i++) indices[i] = i;
       geometry.setIndices(indices, count, false);
     }
+    // Species models come from different makers and heights. One height and a
+    // base on the ground keep every tree the same size in the world.
+    if (options.height) {
+      const box = merged.getBoundingInfo().boundingBox;
+      const tall = Math.max(0.001, box.maximum.y - box.minimum.y);
+      const s = options.height / tall;
+      const center = box.center;
+      merged.bakeTransformIntoVertices(
+        Matrix.Compose(
+          new Vector3(s, s, s),
+          Quaternion.Identity(),
+          new Vector3(-center.x * s, -box.minimum.y * s, -center.z * s),
+        ),
+      );
+    }
     merged.name = options.name;
     merged.isPickable = true;
     merged.receiveShadows = true;
@@ -245,9 +265,11 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
     boat,
     player,
   ] = await Promise.all([
-    loadModel(scene, 'pine.glb', { name: 'pine-tree' }),
-    loadModel(scene, 'oak.glb', { name: 'oak-tree' }),
-    loadModel(scene, 'palm.glb', { name: 'palm-tree' }),
+    // The tree models come from different makers; one height in metres makes
+    // the species the same size in the world.
+    loadModel(scene, 'pine.glb', { name: 'pine-tree', height: 3.34 }),
+    loadModel(scene, 'oak.glb', { name: 'oak-tree', height: 3.34 }),
+    loadModel(scene, 'palm.glb', { name: 'palm-tree', height: 3.34 }),
     loadModel(scene, 'stump.glb', { name: 'tree-stump' }),
     loadModel(scene, 'rock.glb', { name: 'rock-node', tint: '#8d8c84' }),
     loadModel(scene, 'sticks.glb', { name: 'stick-node' }),
