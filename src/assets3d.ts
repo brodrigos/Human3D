@@ -5,6 +5,7 @@
  * as the terrain.
  */
 import {
+  type AssetContainer,
   Color3,
   LoadAssetContainerAsync,
   Material,
@@ -28,6 +29,11 @@ export interface StructureModels {
 
 export interface AvatarModels {
   boat?: Mesh;
+  /**
+   * The rigged mannequin with its walk loop. It keeps the skeleton and the
+   * animation, so every player gets its own instance of the container.
+   */
+  player?: AssetContainer;
 }
 
 export interface GameModels {
@@ -102,6 +108,37 @@ function tintMaterial(scene: Scene, name: string, hex: string): StandardMaterial
   material.ambientColor = Color3.Black();
   material.maxSimultaneousLights = 8;
   return material;
+}
+
+/**
+ * The player is animated, so it cannot be baked into one mesh: the container
+ * keeps the skeleton and the walk loop, and each avatar instantiates it.
+ */
+async function loadPlayerModel(scene: Scene): Promise<AssetContainer | null> {
+  try {
+    const container = await LoadAssetContainerAsync(`${MODELS}player.glb`, scene);
+    const converted = new Map<Material, Material>();
+    for (const mesh of container.meshes) {
+      if (!(mesh instanceof Mesh) || mesh.getTotalVertices() === 0) continue;
+      if (mesh.material) {
+        let material = converted.get(mesh.material);
+        if (!material) {
+          material = toStandard(mesh.material, scene);
+          converted.set(mesh.material, material);
+        }
+        mesh.material = material;
+      }
+      mesh.isPickable = false;
+      mesh.receiveShadows = true;
+    }
+    // The glTF loader starts the first action on its own. The avatar starts it
+    // when it is ready, so stop the template here.
+    for (const group of container.animationGroups) group.stop();
+    return container;
+  } catch (error) {
+    console.warn('[assets] player.glb failed to load', error);
+    return null;
+  }
 }
 
 async function loadModel(
@@ -202,6 +239,7 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
     chest,
     furnace,
     boat,
+    player,
   ] = await Promise.all([
     loadModel(scene, 'pine.glb', { name: 'pine-tree' }),
     loadModel(scene, 'oak.glb', { name: 'oak-tree' }),
@@ -219,6 +257,7 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
     loadModel(scene, 'chest.glb', { name: 'chest' }),
     loadModel(scene, 'furnace.glb', { name: 'furnace' }),
     loadModel(scene, 'boat.glb', { name: 'boat' }),
+    loadPlayerModel(scene),
   ]);
 
   return {
@@ -242,6 +281,6 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
       chest: chest ?? undefined,
       furnace: furnace ?? undefined,
     },
-    avatar: { boat: boat ?? undefined },
+    avatar: { boat: boat ?? undefined, player: player ?? undefined },
   };
 }

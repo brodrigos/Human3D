@@ -4,6 +4,8 @@
  * fallbacks, the fire particles, the player and the small props.
  */
 import {
+  AnimationGroup,
+  type InstantiatedEntries,
   Color3,
   Color4,
   DynamicTexture,
@@ -14,6 +16,7 @@ import {
   ParticleSystem,
   Quaternion,
   Scene,
+  Skeleton,
   StandardMaterial,
   Texture,
   TransformNode,
@@ -622,20 +625,27 @@ export function createStructure(
 
 // ---------- players ----------
 
+export type AvatarMotion = 'idle' | 'walk' | 'run' | 'air';
+
 export interface Avatar {
   root: TransformNode;
-  torso: Mesh;
-  head: Mesh;
-  armL: TransformNode;
-  armR: TransformNode;
-  legL: TransformNode;
-  legR: TransformNode;
+  /** The primitive fallback limbs. The animated mannequin has its own. */
+  torso?: Mesh;
+  head?: Mesh;
+  armL?: TransformNode;
+  armR?: TransformNode;
+  legL?: TransformNode;
+  legR?: TransformNode;
   torch: TransformNode;
   torchFlame: Mesh;
   boat: TransformNode;
   nameTex: DynamicTexture;
+  /** True when the body is the rigged mannequin from player.glb. */
+  animated: boolean;
   setName(name: string): void;
   setBoat(on: boolean): void;
+  setMotion(motion: AvatarMotion): void;
+  dispose(): void;
 }
 
 function makeLabel(scene: Scene, text: string): { mesh: Mesh; tex: DynamicTexture } {
@@ -688,16 +698,23 @@ function drawLabel(tex: DynamicTexture, text: string): void {
   tex.update(true);
 }
 
-export function createAvatar(
-  scene: Scene,
-  name: string,
-  color: string,
-  mats: GameMats,
-  assets?: AvatarModels,
-): Avatar {
-  const root = new TransformNode('avatar', scene);
-  const shirt = clothMaterial(scene, color);
+interface PrimitiveBody {
+  torso: Mesh;
+  head: Mesh;
+  armL: TransformNode;
+  armR: TransformNode;
+  legL: TransformNode;
+  legR: TransformNode;
+  headGroup: TransformNode;
+}
 
+/** The old block body. It stays as the fallback for a failed player.glb. */
+function createPrimitiveBody(
+  scene: Scene,
+  root: TransformNode,
+  mats: GameMats,
+  shirt: StandardMaterial,
+): PrimitiveBody {
   const torso = MeshBuilder.CreateCapsule('torso', { height: 0.66, radius: 0.21, tessellation: 10 }, scene);
   torso.position.y = 1.02;
   torso.parent = root;
@@ -773,10 +790,90 @@ export function createAvatar(
   const legL = makeLeg(-1);
   const legR = makeLeg(1);
 
+  return { torso, head, armL, armR, legL, legR, headGroup };
+}
+
+/** The walk loop runs 1.33 s. These rates keep the old walking cadence. */
+const WALK_ANIM_SPEED = 2.2;
+const RUN_ANIM_SPEED = 3.0;
+/** Passing pose of the walk loop: the feet are close and the body is upright. */
+const IDLE_ANIM_AT = 0.25;
+
+export function createAvatar(
+  scene: Scene,
+  name: string,
+  color: string,
+  mats: GameMats,
+  assets?: AvatarModels,
+): Avatar {
+  const root = new TransformNode('avatar', scene);
+  const shirt = clothMaterial(scene, color);
+
+  let body: PrimitiveBody | null = null;
+  let animated = false;
+  let paused = false;
+  let idleFrame = 0;
+  let walk: AnimationGroup | null = null;
+  const groups: AnimationGroup[] = [];
+  const skeletons: Skeleton[] = [];
+  const skinMats: StandardMaterial[] = [];
+  const model = assets?.player;
+  if (model) {
+    // A broken model must never take the whole world down: fall back to the
+    // block body when Babylon cannot make an instance.
+    let entries: InstantiatedEntries | null = null;
+    try {
+      entries = model.instantiateModelsToScene(undefined, true);
+    } catch (error) {
+      console.warn('[assets] could not instantiate player.glb', error);
+    }
+    if (entries && entries.rootNodes.length) {
+      animated = true;
+      for (const node of entries.rootNodes) node.parent = root;
+      for (const group of entries.animationGroups) {
+        group.stop();
+        groups.push(group);
+      }
+      skeletons.push(...entries.skeletons);
+      for (const mesh of root.getChildMeshes()) {
+        mesh.isPickable = false;
+        mesh.receiveShadows = true;
+        const material = mesh.material;
+        if (material instanceof StandardMaterial) {
+          // The shirt takes the player color; the joints stay dark, so the
+          // mannequin still looks like a body and not a flat silhouette.
+          skinMats.push(material);
+          material.maxSimultaneousLights = 8;
+          material.diffuseColor = /joint/i.test(material.name)
+            ? mats.trousers.diffuseColor.clone()
+            : Color3.FromHexString(color);
+        }
+      }
+      walk = groups.find((group) => /walk/i.test(group.name)) ?? groups[0] ?? null;
+      idleFrame = walk ? walk.from + (walk.to - walk.from) * IDLE_ANIM_AT : 0;
+      if (walk) {
+        // Start once, then hold the passing pose while the body stands still.
+        // goToFrame only sticks while the group is paused.
+        walk.start(true, 0);
+        walk.pause();
+        walk.goToFrame(idleFrame);
+        paused = true;
+      }
+    }
+  }
+  if (!animated) body = createPrimitiveBody(scene, root, mats, shirt);
+
   // Torch in the right hand. The renderer lights it at night.
   const torch = new TransformNode('torch', scene);
-  torch.position.set(0, -0.52, 0.12);
-  torch.parent = armR;
+  if (body) {
+    torch.position.set(0, -0.52, 0.12);
+    torch.parent = body.armR;
+  } else {
+    // The mannequin's hand moves with the walk loop. Keep the torch by the
+    // right hand of the idle pose, at the hip.
+    torch.position.set(0.29, 0.92, 0.08);
+    torch.parent = root;
+  }
   const handle = cylinder('torch-handle', 0.4, 0.035, 0.05, scene, 5);
   handle.position.y = 0.12;
   handle.parent = torch;
@@ -822,43 +919,75 @@ export function createAvatar(
   }
 
   const label = makeLabel(scene, name);
-  label.mesh.position.y = 2.05;
+  label.mesh.position.y = animated ? 2.2 : 2.05;
   label.mesh.parent = root;
   label.mesh.visibility = 0.95;
 
+  let motion: AvatarMotion = 'idle';
+
   return {
     root,
-    torso,
-    head,
-    armL,
-    armR,
-    legL,
-    legR,
+    torso: body?.torso,
+    head: body?.head,
+    armL: body?.armL,
+    armR: body?.armR,
+    legL: body?.legL,
+    legR: body?.legR,
     torch,
     torchFlame,
     boat,
     nameTex: label.tex,
+    animated,
     setName(n: string): void {
       drawLabel(label.tex, n);
     },
     setBoat(on: boolean): void {
       boat.setEnabled(on);
-      legL.setEnabled(!on);
-      legR.setEnabled(!on);
       root.position.y = 0;
+      if (!body) return;
+      body.legL.setEnabled(!on);
+      body.legR.setEnabled(!on);
       if (on) {
-        torso.position.y = 0.82;
-        headGroup.position.y = 1.28;
-        armL.position.y = 1.04;
-        armR.position.y = 1.04;
+        body.torso.position.y = 0.82;
+        body.headGroup.position.y = 1.28;
+        body.armL.position.y = 1.04;
+        body.armR.position.y = 1.04;
         label.mesh.position.y = 1.8;
       } else {
-        torso.position.y = 1.02;
-        headGroup.position.y = 1.48;
-        armL.position.y = 1.24;
-        armR.position.y = 1.24;
+        body.torso.position.y = 1.02;
+        body.headGroup.position.y = 1.48;
+        body.armL.position.y = 1.24;
+        body.armR.position.y = 1.24;
         label.mesh.position.y = 2.05;
       }
+    },
+    setMotion(next: AvatarMotion): void {
+      if (!walk || next === motion) return;
+      motion = next;
+      if (next === 'air') {
+        // No jump clip in the file: hold the pose the body had.
+        walk.speedRatio = 0;
+        walk.pause();
+        paused = true;
+      } else if (next === 'idle') {
+        walk.speedRatio = 0;
+        walk.pause();
+        walk.goToFrame(idleFrame);
+        paused = true;
+      } else if (paused) {
+        // The loop starts with the feet apart, a natural first step.
+        walk.stop();
+        walk.start(true, next === 'run' ? RUN_ANIM_SPEED : WALK_ANIM_SPEED);
+        paused = false;
+      } else {
+        walk.speedRatio = next === 'run' ? RUN_ANIM_SPEED : WALK_ANIM_SPEED;
+      }
+    },
+    dispose(): void {
+      for (const group of groups) group.dispose();
+      for (const skeleton of skeletons) skeleton.dispose();
+      root.dispose();
+      for (const material of skinMats) material.dispose();
     },
   };
 }

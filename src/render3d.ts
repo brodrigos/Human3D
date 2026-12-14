@@ -54,7 +54,12 @@ import {
 } from '../shared/types.ts';
 import { dayHour } from './daylight.ts';
 import type { ClientState } from './state.ts';
-import { loadGameModels, type GameModels, type StructureModels } from './assets3d.ts';
+import {
+  loadGameModels,
+  type AvatarModels,
+  type GameModels,
+  type StructureModels,
+} from './assets3d.ts';
 import {
   applyGhost,
   createAvatar,
@@ -312,7 +317,7 @@ export class Renderer3D {
   private mats: GameMats;
   private deco: DecoAssets;
   private structureAssets: StructureModels = {};
-  private avatarAssets: { boat?: Mesh } = {};
+  private avatarAssets: AvatarModels = {};
   private hasStumpModel = false;
   private hasSticksModel = false;
   private hasClayModel = false;
@@ -531,15 +536,17 @@ export class Renderer3D {
   }
 
   private resetAvatars(): void {
-    for (const [, rec] of this.avatars) {
-      for (const mesh of rec.avatar.root.getChildMeshes()) {
-        this.glow.removeIncludedOnlyMesh(mesh as Mesh);
-        this.shadow.removeShadowCaster(mesh);
-        mesh.dispose();
-      }
-      rec.avatar.root.dispose();
-    }
+    for (const [, rec] of this.avatars) this.disposeAvatar(rec);
     this.avatars.clear();
+  }
+
+  /** Removes one player body, its glow, its shadows and its skeleton. */
+  private disposeAvatar(rec: AvatarRecord): void {
+    for (const mesh of rec.avatar.root.getChildMeshes()) {
+      this.glow.removeIncludedOnlyMesh(mesh as Mesh);
+      this.shadow.removeShadowCaster(mesh);
+    }
+    rec.avatar.dispose();
   }
 
   // ---------- setup ----------
@@ -1567,27 +1574,36 @@ export class Renderer3D {
       }
       rec.avatar.root.rotation.y = rec.yaw;
 
-      const swing = p.moving ? Math.sin(rec.phase) * 0.7 : Math.sin(rec.phase) * 0.04;
-      rec.avatar.legL.rotation.x = swing;
-      rec.avatar.legR.rotation.x = -swing;
-
-      let armBase = p.moving ? -swing * 0.8 : 0;
-      let armSwing = 0;
-      if (p.act) {
-        if (p.act.kind === 'dig') {
-          armSwing = Math.sin(now * 0.02) * 1.1 - 0.5;
-          if (now - rec.dustAt > 240 && p.act.x !== undefined && p.act.y !== undefined) {
-            rec.dustAt = now;
-            this.emitDust(p.act.x + 0.5, this.tileY(p.act.x, p.act.y) + 0.15, p.act.y + 0.5, p.id === this.state.youId ? 9 : 4);
-          }
-        } else {
-          armSwing = Math.sin(now * 0.012) * 1.0 - 0.3;
-        }
+      if (p.act && p.act.kind === 'dig' && now - rec.dustAt > 240 && p.act.x !== undefined && p.act.y !== undefined) {
+        rec.dustAt = now;
+        this.emitDust(p.act.x + 0.5, this.tileY(p.act.x, p.act.y) + 0.15, p.act.y + 0.5, p.id === this.state.youId ? 9 : 4);
       }
-      rec.avatar.armR.rotation.x = armSwing || armBase;
-      rec.avatar.armL.rotation.x = -armBase * 0.9;
 
-      const bob = p.moving ? Math.abs(Math.sin(rec.phase)) * 0.04 : 0;
+      if (rec.avatar.animated) {
+        // The walk loop animates the legs and the arms. Stop it in the air and
+        // stand on the passing pose when the body is still.
+        const surface = this.surfaceY(rec.pos.x, rec.pos.z, p.boat);
+        const inAir = p.id === this.state.youId ? this.localAir : p.alt > surface + 0.25;
+        rec.avatar.setMotion(p.boat ? 'idle' : inAir ? 'air' : p.moving ? (p.running ? 'run' : 'walk') : 'idle');
+      } else if (rec.avatar.legL && rec.avatar.legR && rec.avatar.armL && rec.avatar.armR) {
+        const swing = p.moving ? Math.sin(rec.phase) * 0.7 : Math.sin(rec.phase) * 0.04;
+        rec.avatar.legL.rotation.x = swing;
+        rec.avatar.legR.rotation.x = -swing;
+
+        const armBase = p.moving ? -swing * 0.8 : 0;
+        let armSwing = 0;
+        if (p.act) {
+          if (p.act.kind === 'dig') {
+            armSwing = Math.sin(now * 0.02) * 1.1 - 0.5;
+          } else {
+            armSwing = Math.sin(now * 0.012) * 1.0 - 0.3;
+          }
+        }
+        rec.avatar.armR.rotation.x = armSwing || armBase;
+        rec.avatar.armL.rotation.x = -armBase * 0.9;
+      }
+
+      const bob = rec.avatar.animated ? 0 : p.moving ? Math.abs(Math.sin(rec.phase)) * 0.04 : 0;
       rec.avatar.root.position.y = rec.pos.y + bob;
       // In first person the local body must not block the camera.
       rec.avatar.root.setEnabled(!(this.firstPerson && p.id === this.state.youId));
@@ -1601,11 +1617,7 @@ export class Renderer3D {
 
     for (const [id, rec] of this.avatars) {
       if (seen.has(id)) continue;
-      for (const m of rec.avatar.root.getChildMeshes()) {
-        this.shadow.removeShadowCaster(m);
-        m.dispose();
-      }
-      rec.avatar.root.dispose();
+      this.disposeAvatar(rec);
       this.avatars.delete(id);
     }
 
@@ -1837,7 +1849,8 @@ export class Renderer3D {
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
       if (you) {
-        const eye = baseY + (you.boat ? 1.3 : 1.62);
+        // The animated body is 1.83 m tall: its eyes sit near 1.7 m.
+        const eye = baseY + 1.7;
         const sinB = Math.sin(this.cam.beta);
         const cosB = Math.cos(this.cam.beta);
         const fx = -Math.cos(this.cam.alpha) * sinB;
