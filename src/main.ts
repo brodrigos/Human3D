@@ -65,6 +65,10 @@ class Game implements GameRef {
   private lastSent = { x: 0, y: 0 };
   private lastRun = false;
   private moveSentAt = 0;
+  /** Where a tap on the ground sends the body, in world units. */
+  private walkTo: { x: number; y: number } | null = null;
+  private walkBest = 0;
+  private walkStuckAt = 0;
   private mouse = { x: 0, y: 0 };
   private joined = false;
   private token = getToken();
@@ -466,7 +470,16 @@ class Game implements GameRef {
     }
     if (!tile) return;
     const st = this.state.structureAt(tile.x, tile.y);
-    if (st) this.tryOpen(st);
+    if (st) {
+      this.tryOpen(st);
+      return;
+    }
+    // A tap on open ground walks there. Touch screens have no keys, and a
+    // click does the same on a computer.
+    if (this.renderer.firstPerson) return;
+    this.walkTo = { x: tile.x + 0.5, y: tile.y + 0.5 };
+    this.walkBest = Infinity;
+    this.walkStuckAt = performance.now();
   }
 
   /** Dig or fill: close by, send the action. Movement is keyboard-only. */
@@ -664,12 +677,15 @@ class Game implements GameRef {
   private tickMove(now: number): void {
     let x = 0;
     let y = 0;
+    let run = false;
     if (this.keys.has('w') || this.keys.has('arrowup')) y -= 1;
     if (this.keys.has('s') || this.keys.has('arrowdown')) y += 1;
     if (this.keys.has('a') || this.keys.has('arrowleft')) x -= 1;
     if (this.keys.has('d') || this.keys.has('arrowright')) x += 1;
     const len = Math.hypot(x, y);
     if (len > 0) {
+      // The keys take over from a tap on the ground.
+      this.walkTo = null;
       x /= len;
       y /= len;
       // Walking brings the view back to the character.
@@ -678,14 +694,47 @@ class Game implements GameRef {
       const d = this.renderer.screenDir(x, y);
       x = d.x;
       y = d.y;
+      run = this.keys.has('shift');
+    } else {
+      const step = this.walkStep(now);
+      if (step) {
+        x = step.x;
+        y = step.y;
+        if (this.renderer.detached) this.renderer.recenter();
+      }
     }
-    const run = len > 0 && this.keys.has('shift');
     if (x === this.lastSent.x && y === this.lastSent.y && run === this.lastRun) return;
     if (now - this.moveSentAt < 60) return;
     this.moveSentAt = now;
     this.lastSent = { x, y };
     this.lastRun = run;
     this.send({ t: 'move', dx: x, dy: y, run });
+  }
+
+  /** One step toward the tile of the last tap. Null when the walk is over. */
+  private walkStep(now: number): { x: number; y: number } | null {
+    if (!this.walkTo) return null;
+    const you = this.state.you();
+    if (!you) {
+      this.walkTo = null;
+      return null;
+    }
+    const dx = this.walkTo.x - you.x;
+    const dy = this.walkTo.y - you.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.25) {
+      this.walkTo = null;
+      return null;
+    }
+    if (dist < this.walkBest - 0.05) {
+      this.walkBest = dist;
+      this.walkStuckAt = now;
+    } else if (now - this.walkStuckAt > 700) {
+      // Water or a wall blocks the way: stop, so the body does not press on.
+      this.walkTo = null;
+      return null;
+    }
+    return { x: dx / dist, y: dy / dist };
   }
 }
 
