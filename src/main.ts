@@ -8,6 +8,7 @@ import {
   type TickMsg,
   type WelcomeMsg,
 } from '../shared/types.ts';
+import { createFpsMeter } from './fps.ts';
 import { Net } from './net.ts';
 import { Renderer3D } from './render3d.ts';
 import { ClientState } from './state.ts';
@@ -91,6 +92,8 @@ class Game implements GameRef {
   private pinch: { dist: number; zoom: number } | null = null;
   /** Middle-mouse drag: last screen point of the drag. */
   private panning: { x: number; y: number } | null = null;
+  /** The frame rate readout of `?fps=1`; null when the flag is off. */
+  private fpsMeter: ((now: number) => void) | null = null;
 
   constructor() {
     this.canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -108,6 +111,12 @@ class Game implements GameRef {
       this.ui.toast(text, k);
     };
     this.net.onStatus = (s) => this.onStatus(s);
+    // `?fps=1`: the frame rate of this machine, also sent to the room chat.
+    this.fpsMeter = createFpsMeter((text) => {
+      if (!this.joined) return false;
+      this.send({ t: 'chat', text });
+      return true;
+    });
 
     this.bindJoin();
     this.bindInput();
@@ -678,6 +687,7 @@ class Game implements GameRef {
         console.error('failed to draw the frame', err);
       }
     }
+    this.fpsMeter?.(now);
     requestAnimationFrame(this.loop);
   };
 
