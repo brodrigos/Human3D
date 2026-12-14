@@ -800,7 +800,6 @@ function createPrimitiveBody(
  */
 const WALK_ANIM_SPEED = 2.4;
 const RUN_ANIM_SPEED = 1.8;
-const IDLE_ANIM_SPEED = 1;
 
 export function createAvatar(
   scene: Scene,
@@ -815,9 +814,8 @@ export function createAvatar(
   let body: PrimitiveBody | null = null;
   let animated = false;
   let active: AnimationGroup | null = null;
-  let idleClip: AnimationGroup | null = null;
-  let walkClip: AnimationGroup | null = null;
-  let runClip: AnimationGroup | null = null;
+  /** The clips of the body. A model may miss one: the fallback fills it. */
+  const clips: Record<'idle' | 'walk' | 'run', AnimationGroup | null> = { idle: null, walk: null, run: null };
   /** The right hand bone holds the torch, so it moves with the arm. */
   let hand: Bone | null = null;
   const groups: AnimationGroup[] = [];
@@ -841,9 +839,7 @@ export function createAvatar(
         groups.push(group);
       }
       skeletons.push(...entries.skeletons);
-      for (const skeleton of entries.skeletons) {
-        hand ??= skeleton.bones.find((bone) => /right_?hand$/i.test(bone.name)) ?? null;
-      }
+      hand = entries.skeletons.flatMap((skeleton) => skeleton.bones).find((bone) => /right_?hand$/i.test(bone.name)) ?? null;
       for (const mesh of root.getChildMeshes()) {
         mesh.isPickable = false;
         mesh.receiveShadows = true;
@@ -853,23 +849,16 @@ export function createAvatar(
           material.maxSimultaneousLights = 8;
           // The palette texture carries the look. A light tint keeps the
           // player colour readable on the body, without hiding the texture.
-          material.diffuseColor = material.diffuseTexture
-            ? Color3.Lerp(Color3.White(), Color3.FromHexString(color), 0.25)
-            : Color3.FromHexString(color);
+          material.diffuseColor = Color3.Lerp(Color3.White(), Color3.FromHexString(color), 0.25);
         }
       }
-      const pick = (...names: string[]): AnimationGroup | null => {
-        for (const name of names) {
-          const found = groups.find((group) => group.name.toLowerCase().includes(name));
-          if (found) return found;
-        }
-        return null;
-      };
-      idleClip = pick('idle') ?? pick('walk') ?? groups[0] ?? null;
-      walkClip = pick('walk') ?? idleClip;
-      runClip = pick('run') ?? walkClip;
-      active = idleClip;
-      if (active) active.start(true, IDLE_ANIM_SPEED);
+      const find = (name: string): AnimationGroup | null =>
+        groups.find((group) => group.name.toLowerCase().includes(name)) ?? null;
+      clips.idle = find('idle') ?? find('walk') ?? groups[0] ?? null;
+      clips.walk = find('walk') ?? clips.idle;
+      clips.run = find('run') ?? clips.walk;
+      active = clips.idle;
+      active?.start(true);
     }
   }
   if (!animated) body = createPrimitiveBody(scene, root, mats, shirt);
@@ -981,19 +970,21 @@ export function createAvatar(
       if (!active || next === motion) return;
       motion = next;
       // No clip for the air: hold the pose the body had when it left the ground.
-      const clip = next === 'air' ? null : next === 'idle' ? idleClip : next === 'walk' ? walkClip : runClip;
+      const clip = next === 'air' ? null : clips[next];
       if (!clip) {
         active.pause();
         return;
       }
+      const speed = next === 'walk' ? WALK_ANIM_SPEED : next === 'run' ? RUN_ANIM_SPEED : 1;
       if (active === clip) {
-        clip.speedRatio = next === 'run' ? RUN_ANIM_SPEED : next === 'walk' ? WALK_ANIM_SPEED : IDLE_ANIM_SPEED;
-        if (!clip.isPlaying) clip.play(false);
+        clip.speedRatio = speed;
+        // A paused clip resumes from the start and must keep looping.
+        if (!clip.isPlaying) clip.play(true);
         return;
       }
       active.stop();
       active = clip;
-      clip.start(true, next === 'run' ? RUN_ANIM_SPEED : next === 'walk' ? WALK_ANIM_SPEED : IDLE_ANIM_SPEED);
+      clip.start(true, speed);
     },
     dispose(): void {
       for (const group of groups) group.dispose();

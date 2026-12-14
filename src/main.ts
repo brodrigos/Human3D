@@ -15,6 +15,16 @@ import { UI, type GameRef, type PanelState } from './ui.ts';
 
 const TOKEN_KEY = 'colonia.token';
 const NAME_KEY = 'colonia.name';
+/** How long a tap walk keeps trying before it gives up, in milliseconds. */
+const WALK_GIVE_UP_MS = 3000;
+/** How long the body presses on before it steps to the side. */
+const WALK_BLOCK_MS = 200;
+/** How far the body aims away from the straight line, in blocks. */
+const WALK_AIM = 1.5;
+/** How far that aim turns to the side, in radians (~50°). */
+const WALK_TURN = Math.PI / 3.6;
+/** How long the body walks at a side point before it tries the other side. */
+const WALK_VIA_MS = 900;
 
 /**
  * A new token for this browser. `crypto.randomUUID` only exists in a secure
@@ -69,6 +79,9 @@ class Game implements GameRef {
   private walkTo: { x: number; y: number } | null = null;
   private walkBest = 0;
   private walkStuckAt = 0;
+  /** Side step around a block: the point to aim at, its time, and the side. */
+  private walkVia: { x: number; y: number; at: number } | null = null;
+  private walkSide = 1;
   private mouse = { x: 0, y: 0 };
   private joined = false;
   private token = getToken();
@@ -480,9 +493,11 @@ class Game implements GameRef {
     this.walkTo = { x: tile.x + 0.5, y: tile.y + 0.5 };
     this.walkBest = Infinity;
     this.walkStuckAt = performance.now();
+    this.walkVia = null;
+    this.walkSide = 1;
   }
 
-  /** Dig or fill: close by, send the action. Movement is keyboard-only. */
+  /** Dig or fill: close by, send the action. */
   private tryTerrain(tx: number, ty: number): void {
     const you = this.state.you();
     if (!you) return;
@@ -686,12 +701,8 @@ class Game implements GameRef {
     if (len > 0) {
       // The keys take over from a tap on the ground.
       this.walkTo = null;
-      x /= len;
-      y /= len;
-      // Walking brings the view back to the character.
-      if (this.renderer.detached) this.renderer.recenter();
       // The keys point at the screen, not at the map: W walks up the screen.
-      const d = this.renderer.screenDir(x, y);
+      const d = this.renderer.screenDir(x / len, y / len);
       x = d.x;
       y = d.y;
       run = this.keys.has('shift');
@@ -700,9 +711,10 @@ class Game implements GameRef {
       if (step) {
         x = step.x;
         y = step.y;
-        if (this.renderer.detached) this.renderer.recenter();
       }
     }
+    // Walking brings the view back to the character.
+    if ((x !== 0 || y !== 0) && this.renderer.detached) this.renderer.recenter();
     if (x === this.lastSent.x && y === this.lastSent.y && run === this.lastRun) return;
     if (now - this.moveSentAt < 60) return;
     this.moveSentAt = now;
@@ -715,10 +727,7 @@ class Game implements GameRef {
   private walkStep(now: number): { x: number; y: number } | null {
     if (!this.walkTo) return null;
     const you = this.state.you();
-    if (!you) {
-      this.walkTo = null;
-      return null;
-    }
+    if (!you) return null;
     const dx = this.walkTo.x - you.x;
     const dy = this.walkTo.y - you.y;
     const dist = Math.hypot(dx, dy);
@@ -729,10 +738,33 @@ class Game implements GameRef {
     if (dist < this.walkBest - 0.05) {
       this.walkBest = dist;
       this.walkStuckAt = now;
-    } else if (now - this.walkStuckAt > 700) {
-      // Water or a wall blocks the way: stop, so the body does not press on.
+    }
+    if (now - this.walkStuckAt > WALK_GIVE_UP_MS) {
+      // The way stays shut: stop, so the body does not press on for ever.
       this.walkTo = null;
       return null;
+    }
+    // A tree or a stone in the way: aim at a point to the side of it, so the
+    // body goes round it, and then go on toward the tile of the tap.
+    if (this.walkVia) {
+      const vx = this.walkVia.x - you.x;
+      const vy = this.walkVia.y - you.y;
+      const vd = Math.hypot(vx, vy);
+      if (vd > 0.3 && now - this.walkVia.at < WALK_VIA_MS) return { x: vx / vd, y: vy / vd };
+      // Reached; or late, so that side may be shut: try the other one next.
+      if (vd > 0.3) this.walkSide = -this.walkSide;
+      this.walkVia = null;
+    }
+    if (now - this.walkStuckAt > WALK_BLOCK_MS) {
+      // The body presses on a block: aim at a point on the side, still closer
+      // to the tile, so it turns away from the block and keeps its forward pace.
+      const a = this.walkSide * WALK_TURN;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const ax = nx * Math.cos(a) - ny * Math.sin(a);
+      const ay = nx * Math.sin(a) + ny * Math.cos(a);
+      this.walkVia = { x: you.x + ax * WALK_AIM, y: you.y + ay * WALK_AIM, at: now };
+      return { x: ax, y: ay };
     }
     return { x: dx / dist, y: dy / dist };
   }
