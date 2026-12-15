@@ -16,6 +16,7 @@ import {
 import {
   BOAT_Y,
   BUILD_RANGE,
+  CELL_H,
   CELL_REACH,
   cleanDug,
   DIG_RANGE,
@@ -23,6 +24,7 @@ import {
   PLAYER_HEIGHT,
   layerBottomY,
   layerDug,
+  layerOfY,
   layerTopY,
   GATHER_RANGE,
   GRAVITY,
@@ -62,6 +64,16 @@ import {
   type WelcomeMsg,
   type WorldMsg,
 } from '../shared/types.ts';
+import {
+  bodyHeight,
+  canRise,
+  ceilingAt,
+  floorAt,
+  solidInBand,
+  terrainTop,
+  topSolid,
+  type BodyWorld,
+} from '../shared/cavephys.ts';
 import { bufferedJump, jumpCase } from '../shared/jump.ts';
 import { elevationY, groundY } from '../shared/terrain.ts';
 import { generateWorld, type World } from '../shared/worldgen.ts';
@@ -144,6 +156,8 @@ interface SavedPlayer {
   x: number;
   y: number;
   boat?: boolean;
+  /** Feet height in world units, so a player saved in a tunnel wakes there. */
+  alt?: number;
 }
 
 interface SaveFile {
@@ -357,7 +371,7 @@ export class Room {
   save(): void {
     const players: Record<string, SavedPlayer> = { ...this.savedPlayers };
     for (const p of this.players.values()) {
-      players[p.token] = { name: p.name, inv: p.inv, x: p.x, y: p.y, boat: p.boat };
+      players[p.token] = { name: p.name, inv: p.inv, x: p.x, y: p.y, boat: p.boat, alt: p.alt };
     }
     this.savedPlayers = players;
     const cuts: [number, number][] = [];
@@ -424,6 +438,18 @@ export class Room {
 
   walkable(x: number, y: number): boolean {
     return this.freeAt(x, y, false);
+  }
+
+  /** The world view shared with the cave collision math. */
+  private body(): BodyWorld {
+    return {
+      w: this.world.w,
+      h: this.world.h,
+      heights: this.world.heights,
+      tiles: this.world.tiles,
+      cuts: this.cuts,
+      dug: this.dug,
+    };
   }
 
   /**
@@ -506,6 +532,7 @@ export class Room {
       boat = !!saved.boat;
     }
     const colorIdx = Math.abs(hashString(token)) % PLAYER_COLORS.length;
+    const startAlt = saved && saved.alt !== undefined && Number.isFinite(saved.alt) ? saved.alt : this.playerSurface(x, y, false);
     const p: SP = {
       id,
       token,
@@ -520,7 +547,7 @@ export class Room {
       dig: null,
       boat,
       sprint: false,
-      alt: this.playerSurface(x, y, boat),
+      alt: boat ? BOAT_Y : floorAt(this.body(), x, y, startAlt),
       vz: 0,
       jumpAt: 0,
       groundAt: 0,
@@ -541,7 +568,7 @@ export class Room {
         this.sockets.delete(id);
         const p = this.players.get(id);
         if (p) {
-          this.savedPlayers[p.token] = { name: p.name, inv: p.inv, x: p.x, y: p.y, boat: p.boat };
+          this.savedPlayers[p.token] = { name: p.name, inv: p.inv, x: p.x, y: p.y, boat: p.boat, alt: p.alt };
           this.save();
           this.systemChat(`${p.name} left.`);
           this.players.delete(id);
@@ -753,8 +780,10 @@ export class Room {
 
   /** True when the jump starts now: on the ground, or in the short edge grace. */
   private tryJump(p: SP, now: number): boolean {
-    const surface = this.playerSurface(p.x, p.y, false);
+    const body = this.body();
+    const surface = floorAt(body, p.x, p.y, p.alt);
     if (jumpCase(p.alt, p.vz, surface, p.groundAt, now) === 'hold') return false;
+    if (!canRise(body, p.x, p.y, p.alt)) return false;
     p.vz = JUMP_SPEED;
     return true;
   }
@@ -1484,7 +1513,7 @@ export class Room {
       p.x += addL;
       p.y += addT;
       if (p.dig) { p.dig.x += addL; p.dig.y += addT; }
-      p.alt = this.playerSurface(p.x, p.y, p.boat);
+      p.alt = p.boat ? BOAT_Y : floorAt(this.body(), p.x, p.y, p.alt);
       p.vz = 0;
     }
     // ...and the new band resources already come in the right grid.
@@ -1609,14 +1638,24 @@ export class Room {
       p.vz = 0;
       return;
     }
-    const surface = this.playerSurface(p.x, p.y, false);
-    if (p.vz <= 0 && p.alt <= surface + 0.02) {
-      this.stand(p, surface, now);
+    const body = this.body();
+    const floor = floorAt(body, p.x, p.y, p.alt);
+    if (p.vz <= 0 && p.alt <= floor + 0.02) {
+      this.stand(p, floor, now);
       return;
     }
     p.vz -= GRAVITY * dt;
-    p.alt += p.vz * dt;
-    if (p.alt <= surface) this.stand(p, surface, now);
+    let next = p.alt + p.vz * dt;
+    if (p.vz > 0) {
+      // A low cave ceiling stops the head: the body keeps at least one cell.
+      const ceil = ceilingAt(body, p.x, p.y, p.alt);
+      if (ceil !== Infinity && next > ceil - CELL_H) {
+        next = Math.max(p.alt, ceil - CELL_H);
+        p.vz = 0;
+      }
+    }
+    p.alt = next;
+    if (p.alt <= floor) this.stand(p, floor, now);
   }
 
   /**
@@ -1626,7 +1665,7 @@ export class Room {
   private stand(p: SP, surface: number, now: number): void {
     p.alt = surface;
     p.groundAt = now;
-    if (!bufferedJump(p.jumpAt, now)) {
+    if (!bufferedJump(p.jumpAt, now) || !canRise(this.body(), p.x, p.y, p.alt)) {
       p.vz = 0;
       return;
     }
@@ -1643,6 +1682,29 @@ export class Room {
     const i = ty * this.world.w + tx;
     if (this.cuts[i] >= 0) return false;
     return elevationY(this.world.heights[i]) > p.alt + STEP_UP;
+  }
+
+  /**
+   * True when a cave wall or a low ceiling blocks a step to (nx, ny). On the
+   * open surface the old rules apply. Inside a dug cell the feet must stay in
+   * air and the body must fit under the ceiling of the target.
+   */
+  private caveBlocked(p: SP, body: BodyWorld, nx: number, ny: number): boolean {
+    if (p.boat) return false;
+    if (p.alt >= terrainTop(body, p.x, p.y) - 0.05) return false;
+    const top = terrainTop(body, nx, ny);
+    if (p.alt >= top - 0.02) return false;
+    const tx = Math.floor(nx);
+    const ty = Math.floor(ny);
+    const k = layerOfY(p.alt + 1e-6);
+    if (!layerDug(body.dug[ty * body.w + tx] ?? 0, k)) {
+      // A tunnel mouth opens on the surface: step up onto intact ground that
+      // is not above the top of the cell the feet are in.
+      return !(topSolid(body, nx, ny) === top && top <= layerTopY(k) + 0.02);
+    }
+    const h = bodyHeight(body, nx, ny, p.alt);
+    if (h <= 0.01) return true;
+    return solidInBand(body, nx, ny, p.alt, p.alt + h);
   }
 
   /** Slope (height per tile) in the step direction: >0 uphill, <0 downhill. */
@@ -1672,8 +1734,10 @@ export class Room {
     const vx = p.dx * dist;
     const vy = p.dy * dist;
     // A soil block taller than the feet blocks the step: jump to get on top.
+    // A cave wall or a low ceiling also blocks the step.
+    const body = this.body();
     const free = (nx: number, ny: number): boolean =>
-      this.freeAt(nx, ny, p.boat) && !this.soilWall(p, nx, ny);
+      this.freeAt(nx, ny, p.boat) && !this.soilWall(p, nx, ny) && !this.caveBlocked(p, body, nx, ny);
     let moved = false;
     if (free(p.x + vx, p.y + vy)) {
       p.x += vx;

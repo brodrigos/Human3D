@@ -32,6 +32,7 @@ import {
 } from '@babylonjs/core';
 import {
   BOAT_Y,
+  CELL_H,
   DIG_STEP,
   GRAVITY,
   H_SCALE,
@@ -39,12 +40,12 @@ import {
   LAYER_COUNT,
   SEA_LEVEL,
   TICK_MS,
-  WATER_FLOAT_Y,
   layerBottomY,
   layerDug,
   layerOfY,
   layerTopY,
 } from '../shared/constants.ts';
+import { canRise, ceilingAt, floorAt } from '../shared/cavephys.ts';
 import {
   buildCaveGeometry,
   clipTriOutsideBoxes,
@@ -870,33 +871,13 @@ export class Renderer3D {
   private tryJump(): boolean {
     const you = this.state.you();
     if (!you || you.boat || this.localAir) return false;
-    const surface = this.surfaceY(you.x, you.y, false);
+    const surface = floorAt(this.state, you.x, you.y, you.alt);
     if (you.alt > surface + GROUND_TOL) return false;
+    if (!canRise(this.state, you.x, you.y, surface)) return false;
     this.localAlt = surface;
     this.localVz = JUMP_SPEED;
     this.localAir = true;
     return true;
-  }
-
-  /**
-   * Height of the surface under a point, in scene units. A soil block has a
-   * flat top; in deep water the body floats near the surface. The server uses
-   * the same rules for the physics.
-   */
-  private surfaceY(x: number, y: number, boat: boolean): number {
-    if (boat) return BOAT_Y;
-    const w = this.state.w;
-    const h = this.state.h;
-    const tx = Math.floor(x);
-    const ty = Math.floor(y);
-    if (tx < 0 || ty < 0 || tx >= w || ty >= h) return 0;
-    const i = ty * w + tx;
-    const top =
-      (this.state.cuts[i] ?? 0) < 0
-        ? elevationY(this.state.heights[i] ?? SEA_LEVEL)
-        : this.groundAt(x, y);
-    if (this.state.tiles[i] === TILE_WATER) return Math.max(top, WATER_FLOAT_Y);
-    return top;
   }
 
   /** One rule for the model and the hover label. */
@@ -1827,12 +1808,22 @@ export class Renderer3D {
       if (p.id === this.state.youId) {
         // The local body jumps and falls at once, without waiting for a packet.
         if (this.localAir) {
+          const prev = this.localAlt;
           this.localVz -= GRAVITY * dt;
-          this.localAlt += this.localVz * dt;
-          const surface = this.surfaceY(rec.pos.x, rec.pos.z, p.boat);
+          let next = prev + this.localVz * dt;
+          if (this.localVz > 0) {
+            // A low cave ceiling stops the head, as on the server.
+            const ceil = ceilingAt(this.state, rec.pos.x, rec.pos.z, prev);
+            if (ceil !== Infinity && next > ceil - CELL_H) {
+              next = Math.max(prev, ceil - CELL_H);
+              this.localVz = 0;
+            }
+          }
+          this.localAlt = next;
+          const surface = p.boat ? BOAT_Y : floorAt(this.state, rec.pos.x, rec.pos.z, this.localAlt);
           if (this.localAlt <= surface) {
             this.localAlt = surface;
-            if (bufferedJump(this.jumpAt, now)) {
+            if (bufferedJump(this.jumpAt, now) && canRise(this.state, rec.pos.x, rec.pos.z, surface)) {
               // Space came a moment before the landing: rise again at once.
               this.jumpAt = 0;
               this.localVz = JUMP_SPEED;
@@ -1872,7 +1863,7 @@ export class Renderer3D {
       if (rec.avatar.animated) {
         // The clips animate the body: idle, walk and run. In the air the body
         // holds the pose it had when it left the ground.
-        const surface = this.surfaceY(rec.pos.x, rec.pos.z, p.boat);
+        const surface = p.boat ? BOAT_Y : floorAt(this.state, rec.pos.x, rec.pos.z, rec.pos.y);
         const inAir = p.id === this.state.youId ? this.localAir : p.alt > surface + 0.25;
         rec.avatar.setMotion(p.boat ? 'idle' : inAir ? 'air' : p.moving ? (p.running ? 'run' : 'walk') : 'idle');
       } else if (rec.avatar.legL && rec.avatar.legR && rec.avatar.armL && rec.avatar.armR) {
@@ -2134,13 +2125,16 @@ export class Renderer3D {
     const local = you ? this.avatars.get(you.id) : undefined;
     const px = local ? local.pos.x : you?.x ?? 0;
     const pz = local ? local.pos.z : you?.y ?? 0;
-    const baseY = local ? local.pos.y : you ? this.surfaceY(you.x, you.y, you.boat) : 0;
+    const baseY = local ? local.pos.y : you ? (you.boat ? BOAT_Y : floorAt(this.state, you.x, you.y, you.alt)) : 0;
 
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
       if (you) {
-        // The player body is 1.8 m tall: its eyes sit near 1.65 m.
-        const eye = baseY + 1.65;
+        // The player body is 1.8 m tall: its eyes sit near 1.65 m. Under a low
+        // cave ceiling the body ducks, so the eyes stay under the ceiling.
+        const ceil = ceilingAt(this.state, px, pz, baseY);
+        const eyeH = ceil === Infinity ? 1.65 : Math.min(1.65, Math.max(0.25, ceil - baseY - 0.15));
+        const eye = baseY + eyeH;
         const sinB = Math.sin(this.cam.beta);
         const cosB = Math.cos(this.cam.beta);
         const fx = -Math.cos(this.cam.alpha) * sinB;
