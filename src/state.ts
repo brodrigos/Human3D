@@ -8,6 +8,7 @@ import type {
   WelcomeMsg,
   WorldMsg,
 } from '../shared/types.ts';
+import { cleanDug } from '../shared/constants.ts';
 import { generateWorld } from '../shared/worldgen.ts';
 
 /** A tree that was just cut, with the moment it happened. */
@@ -34,6 +35,8 @@ export class ClientState {
   heights: number[] = [];
   /** Dig cuts per tile (0 = original ground). */
   cuts: number[] = [];
+  /** Dug underground layers per tile: one bit per layer (see constants.ts). */
+  dug: number[] = [];
   /** Goes up when the ground changes: the render rebuilds shadow, colors and mesh. */
   terrainVer = 0;
   nodes = new Map<number, NodeInfo>();
@@ -63,6 +66,7 @@ export class ClientState {
     this.tiles = m.tiles;
     this.heights = m.heights;
     this.cuts = m.cuts ?? new Array<number>(m.w * m.h).fill(0);
+    this.dug = m.dug ?? new Array<number>(m.w * m.h).fill(0);
     this.terrainVer++;
     this.nodes = new Map(m.nodes.map((n) => [n.id, n]));
     this.structures = new Map(m.structures.map((s) => [s.id, s]));
@@ -96,6 +100,7 @@ export class ClientState {
         this.heights[e.i] = e.h;
         this.tiles[e.i] = e.t;
         if (this.cuts.length > e.i) this.cuts[e.i] = e.c;
+        if (this.dug.length > e.i) this.dug[e.i] = cleanDug(e.dug);
       }
       this.terrainVer++;
     }
@@ -123,13 +128,16 @@ export class ClientState {
     const tiles = gen.tiles;
     const heights = gen.heights;
     const cuts = new Array<number>(nw * nh).fill(0);
+    const dug = new Array<number>(nw * nh).fill(0);
     for (let y = 0; y < this.h; y++) {
       for (let x = 0; x < this.w; x++) {
         const oi = y * this.w + x;
         const c = this.cuts[oi] ?? 0;
-        if (!c) continue;
+        const d = this.dug[oi] ?? 0;
+        if (!c && !d) continue;
         const ni = (y + addT) * nw + (x + addL);
         cuts[ni] = c;
+        dug[ni] = d;
         tiles[ni] = this.tiles[oi];
         heights[ni] = this.heights[oi];
       }
@@ -141,6 +149,7 @@ export class ClientState {
     this.tiles = tiles;
     this.heights = heights;
     this.cuts = cuts;
+    this.dug = dug;
     // Resources: keep what was already gathered and add the new band.
     const nodes = new Map<number, NodeInfo>();
     for (const n of gen.nodes) nodes.set(n.id, { id: n.id, type: n.type, x: n.x, y: n.y, gone: false, regrowAt: 0 });

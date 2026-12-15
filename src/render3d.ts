@@ -36,10 +36,23 @@ import {
   GRAVITY,
   H_SCALE,
   JUMP_SPEED,
+  LAYER_COUNT,
   SEA_LEVEL,
   TICK_MS,
   WATER_FLOAT_Y,
+  layerBottomY,
+  layerDug,
+  layerOfY,
+  layerTopY,
 } from '../shared/constants.ts';
+import {
+  buildCaveGeometry,
+  clipTriOutsideBoxes,
+  makeVertex,
+  type Box,
+  type Poly,
+  type TileFan,
+} from './cavemesh.ts';
 import { GROUND_TOL, bufferedJump } from '../shared/jump.ts';
 import { cornerY, elevationY, groundY } from '../shared/terrain.ts';
 import {
@@ -83,11 +96,19 @@ const WATER_SURFACE = 0;
 const TREE_HEIGHT = 3.15;
 const TREE_WIDTH = 2.15;
 /**
- * Trees farther than this from the camera focus (in tiles) are not drawn. One
- * tree is many thousand triangles and a grown map holds thousands of them; at
- * this distance a tree is a few pixels tall.
+ * Trees farther than the draw radius from the camera focus (in tiles) are not
+ * drawn. One tree is many thousand triangles and a grown map holds thousands
+ * of them. Third person takes the radius from the view (see viewTreeReach), so
+ * it grows when the camera pulls back and the forest never ends on screen.
+ * First person has no zoom and keeps this distance.
  */
 const TREE_DRAW_RADIUS = 44;
+/** Tiles past the top edge of the view: hills rise into the view and ground falls away. */
+const TREE_VIEW_MARGIN = 6;
+/** Smallest view radius, in tiles, for the closest zoom. */
+const TREE_VIEW_MIN = 12;
+/** Largest view radius, in tiles: a very wide screen draws the map only this far. */
+const TREE_VIEW_MAX = 110;
 /** The radius is rebuilt when the camera moves this many tiles, not every step. */
 const TREE_DRAW_STEP = 2;
 /** Room around a tree for the view test: its crown is wider than its tile. */
@@ -271,6 +292,8 @@ void main() {
 
 interface ChunkRecord {
   mesh: Mesh;
+  /** Interior faces of the dug cells in this chunk, or null with no dug cell. */
+  cave: Mesh | null;
   sig: number;
 }
 
@@ -341,10 +364,14 @@ export class Renderer3D {
   private falls: FallRecord[] = [];
   private cutSeen = new Set<number>();
   private decoHoldUntil = 0;
+  /** Radius of the trees drawn around the focus, in tiles, from the view. */
+  private treeReach = TREE_DRAW_RADIUS;
   private decoKey = '';
   private decoAt = 0;
 
   private terrainMat: StandardMaterial;
+  /** Interior faces of the dug underground layers. */
+  private caveMat: StandardMaterial;
   private water: Mesh | null = null;
   private waterMat!: ShaderMaterial;
   private waterSize = { w: 0, h: 0 };
@@ -422,6 +449,12 @@ export class Renderer3D {
     // The scene has a hemisphere, a sun, a moon, a torch and three fire lights.
     // StandardMaterial binds only four lights by default, which left the fires dark.
     this.terrainMat.maxSimultaneousLights = 8;
+    this.caveMat = new StandardMaterial('cave', this.scene);
+    this.caveMat.diffuseColor = new Color3(1, 1, 1);
+    this.caveMat.specularColor = Color3.Black();
+    this.caveMat.ambientColor = Color3.Black();
+    this.caveMat.backFaceCulling = false;
+    this.caveMat.maxSimultaneousLights = 8;
     this.cam = new ArcRotateCamera('iso', Math.PI / 2, 0.78, 30, new Vector3(48, 2, 48), this.scene);
     this.cam.fov = 0.86;
     this.cam.minZ = 0.4;
@@ -890,11 +923,20 @@ export class Renderer3D {
     return { x: rx * x + fx * -y, y: rz * x + fz * -y };
   }
 
-  private pickAt(sx: number, sy: number): { tile: { x: number; y: number } | null; ground: Vector3 | null } {
+  private pickAt(sx: number, sy: number): {
+    tile: { x: number; y: number } | null;
+    /** Hit point on a mesh or the water surface. */
+    point: Vector3 | null;
+    /** The hit is on an interior cave face. */
+    cave: boolean;
+    normal: Vector3 | null;
+  } {
     const ray = this.scene.createPickingRay(sx, sy, Matrix.Identity(), this.cam);
     const info = this.scene.pickWithRay(ray, (m) => m.isPickable && m.isVisible && m.isEnabled());
     let tile: { x: number; y: number } | null = null;
-    let ground: Vector3 | null = null;
+    let point: Vector3 | null = null;
+    let cave = false;
+    let normal: Vector3 | null = null;
     if (info?.hit) {
       const mesh = info.pickedMesh;
       const idx = info.thinInstanceIndex;
@@ -903,21 +945,28 @@ export class Renderer3D {
         tile = { x: tiles[idx].x, y: tiles[idx].y };
       }
       if (info.pickedPoint) {
-        ground = info.pickedPoint;
+        point = info.pickedPoint;
         if (!tile && mesh?.metadata?.ground) {
-          tile = { x: Math.floor(info.pickedPoint.x), y: Math.floor(info.pickedPoint.z) };
+          tile = { x: Math.floor(point.x), y: Math.floor(point.z) };
+        }
+        if (mesh?.metadata?.cave) {
+          cave = true;
+          const n = info.getNormal(true, true);
+          normal = n ? n.normalize() : null;
+          if (!tile) {
+            tile = { x: Math.floor(point.x), y: Math.floor(point.z) };
+          }
         }
       }
     }
     if (!tile) {
       const d = ray.intersectsPlane(Plane.FromPositionAndNormal(new Vector3(0, WATER_SURFACE, 0), Vector3.Up()));
       if (d !== null && d > 0) {
-        const p = ray.origin.add(ray.direction.scale(d));
-        ground = p;
-        tile = { x: Math.floor(p.x), y: Math.floor(p.z) };
+        point = ray.origin.add(ray.direction.scale(d));
+        tile = { x: Math.floor(point.x), y: Math.floor(point.z) };
       }
     }
-    return { tile, ground };
+    return { tile, point, cave, normal };
   }
 
   screenToTile(sx: number, sy: number): { x: number; y: number } {
@@ -929,6 +978,35 @@ export class Renderer3D {
   /** Tile under the crosshair, or null when the player looks at the sky. */
   centerTile(): { x: number; y: number } | null {
     return this.pickAt(this.canvas.clientWidth / 2, this.canvas.clientHeight / 2).tile;
+  }
+
+  /**
+   * Target for a dig or fill click. On a cave face: dig takes the earth cell
+   * across the face, fill takes the dug air cell in front of it. On the
+   * ground: a lower layer of a slope is a cell; the top layer of a tile keeps
+   * the old whole-tile cut or fill (no layer).
+   */
+  aimTerrain(sx: number, sy: number, fill: boolean): { x: number; y: number; layer?: number } | null {
+    const hit = this.pickAt(sx, sy);
+    if (!hit.tile) return null;
+    if (hit.cave && hit.point && hit.normal) {
+      const s = fill ? 1 : -1;
+      const px = hit.point.x + hit.normal.x * 0.05 * s;
+      const py = hit.point.y + hit.normal.y * 0.05 * s;
+      const pz = hit.point.z + hit.normal.z * 0.05 * s;
+      const tx = Math.floor(px);
+      const ty = Math.floor(pz);
+      const k = layerOfY(py);
+      if (tx < 0 || ty < 0 || tx >= this.state.w || ty >= this.state.h) return null;
+      return k >= 0 && k < LAYER_COUNT ? { x: tx, y: ty, layer: k } : null;
+    }
+    if (!fill && hit.point) {
+      const k = layerOfY(hit.point.y);
+      if (k >= 0 && k < LAYER_COUNT && k !== layerOfY(this.tileY(hit.tile.x, hit.tile.y) - 0.001)) {
+        return { x: hit.tile.x, y: hit.tile.y, layer: k };
+      }
+    }
+    return { x: hit.tile.x, y: hit.tile.y };
   }
 
   pickTree(sx: number, sy: number): NodeInfo | null {
@@ -972,7 +1050,10 @@ export class Renderer3D {
     this.lastTerrainVer = this.state.terrainVer;
 
     if (worldChanged) {
-      for (const rec of this.chunks.values()) rec.mesh.dispose();
+      for (const rec of this.chunks.values()) {
+        rec.mesh.dispose();
+        rec.cave?.dispose();
+      }
       this.chunks.clear();
       this.ensureWater();
     }
@@ -985,8 +1066,15 @@ export class Renderer3D {
         const sig = this.chunkSignature(cx, cy);
         const cur = this.chunks.get(key);
         if (cur && cur.sig === sig) continue;
-        if (cur) cur.mesh.dispose();
-        this.chunks.set(key, { mesh: this.buildChunk(cx, cy), sig });
+        if (cur) {
+          cur.mesh.dispose();
+          cur.cave?.dispose();
+        }
+        this.chunks.set(key, {
+          mesh: this.buildChunk(cx, cy),
+          cave: this.buildCave(cx, cy),
+          sig,
+        });
       }
     }
     this.ensureMounds();
@@ -1061,6 +1149,7 @@ export class Renderer3D {
         sig = Math.imul(sig ^ Math.round((this.state.heights[i] ?? 0) * 4096), 16777619);
         sig = Math.imul(sig ^ (this.state.tiles[i] ?? 0), 16777619);
         sig = Math.imul(sig ^ (this.state.cuts[i] ?? 0), 16777619);
+        sig = Math.imul(sig ^ (this.state.dug[i] ?? 0), 16777619);
       }
     }
     return sig;
@@ -1160,6 +1249,52 @@ export class Renderer3D {
           2,
           at(tx, ty - 1) - at(tx, ty + 1),
         ).normalize();
+
+        // Dug cells cut holes in the ground where they cross it. The cut is
+        // exact: the pieces of the fan inside a dug box are dropped, so a
+        // tunnel mouth in a slope opens and the rim follows the ground.
+        const boxes = this.dugBoxes(
+          tx,
+          ty,
+          Math.min(y00, y10, y11, y01),
+          Math.max(y00, y10, y11, y01),
+        );
+        if (boxes.length) {
+          const n00 = normalAt(tx, ty);
+          const n10 = normalAt(tx + 1, ty);
+          const n11 = normalAt(tx + 1, ty + 1);
+          const n01 = normalAt(tx, ty + 1);
+          const cv = makeVertex(
+            tx + 0.5, centerY, ty + 0.5,
+            centerN.x, centerN.y, centerN.z,
+            top.r, top.g, top.b,
+          );
+          const v00 = makeVertex(tx, y00, ty, n00.x, n00.y, n00.z, c00.r, c00.g, c00.b);
+          const v10 = makeVertex(tx + 1, y10, ty, n10.x, n10.y, n10.z, c10.r, c10.g, c10.b);
+          const v11 = makeVertex(tx + 1, y11, ty + 1, n11.x, n11.y, n11.z, c11.r, c11.g, c11.b);
+          const v01 = makeVertex(tx, y01, ty + 1, n01.x, n01.y, n01.z, c01.r, c01.g, c01.b);
+          const tris: Poly[] = [
+            [cv, v00, v10],
+            [cv, v10, v11],
+            [cv, v11, v01],
+            [cv, v01, v00],
+          ];
+          for (const tri of tris) {
+            for (const piece of clipTriOutsideBoxes(tri, boxes)) {
+              const base = positions.length / 3;
+              for (const v of piece) {
+                positions.push(v.x, v.y, v.z);
+                normals.push(v.nx, v.ny, v.nz);
+                colors.push(v.r, v.g, v.b, 1);
+              }
+              for (let q = 1; q + 1 < piece.length; q++) {
+                indices.push(base, base + q, base + q + 1);
+              }
+            }
+          }
+          continue;
+        }
+
         const ci = pushVertex(tx + 0.5, centerY, ty + 0.5, centerN, top);
         const i00 = pushVertex(tx, y00, ty, normalAt(tx, ty), c00);
         const i10 = pushVertex(tx + 1, y10, ty, normalAt(tx + 1, ty), c10);
@@ -1185,6 +1320,85 @@ export class Renderer3D {
     mesh.receiveShadows = true;
     mesh.isPickable = true;
     mesh.metadata = { ground: true };
+    mesh.freezeWorldMatrix();
+    return mesh;
+  }
+
+  /** Terrain fan of a tile (the four corners); null outside the map. */
+  private tileFan(tx: number, ty: number): TileFan | null {
+    const w = this.state.w;
+    const h = this.state.h;
+    if (tx < 0 || ty < 0 || tx >= w || ty >= h) return null;
+    return {
+      y00: cornerY(this.state.heights, w, h, tx, ty),
+      y10: cornerY(this.state.heights, w, h, tx + 1, ty),
+      y11: cornerY(this.state.heights, w, h, tx + 1, ty + 1),
+      y01: cornerY(this.state.heights, w, h, tx, ty + 1),
+    };
+  }
+
+  /** Dug cells of a tile whose height range can cut the terrain between minY and maxY. */
+  private dugBoxes(tx: number, ty: number, minY: number, maxY: number): Box[] {
+    const mask = this.state.dug[ty * this.state.w + tx] ?? 0;
+    if (!mask) return [];
+    const boxes: Box[] = [];
+    for (let k = 0; k < LAYER_COUNT; k++) {
+      if (!layerDug(mask, k)) continue;
+      const yb = layerBottomY(k);
+      const yt = layerTopY(k);
+      if (yb < maxY && yt > minY) {
+        boxes.push({ x0: tx, x1: tx + 1, y0: yb, y1: yt, z0: ty, z1: ty + 1 });
+      }
+    }
+    return boxes;
+  }
+
+  /**
+   * Interior faces of the dug cells in one chunk, clipped against the terrain
+   * fan (see cavemesh.ts). A tunnel mouth in a slope is the part of a face
+   * above the terrain edge; the hole in the ground meets the walls and the
+   * ceiling exactly, so no gap is left on a slope.
+   */
+  private buildCave(cx: number, cy: number): Mesh | null {
+    const w = this.state.w;
+    const h = this.state.h;
+    const geom = buildCaveGeometry(
+      {
+        fan: (tx, ty) => this.tileFan(tx, ty),
+        mask: (tx, ty) =>
+          tx < 0 || ty < 0 || tx >= w || ty >= h ? 0 : (this.state.dug[ty * w + tx] ?? 0),
+        color: (tx, ty) => {
+          const t = this.state.tiles[ty * w + tx] ?? TILE_GRASS;
+          const c =
+            t === TILE_ROCK
+              ? Color3.FromHexString('#85847c')
+              : t === TILE_SAND
+                ? Color3.FromHexString('#c9b184')
+                : Color3.FromHexString(SOIL);
+          return [c.r, c.g, c.b];
+        },
+        noise: (tx, ty, k, face) => hashTile(tx, ty, k * 8 + face),
+      },
+      cx * CHUNK,
+      cy * CHUNK,
+      Math.min(cx * CHUNK + CHUNK, w),
+      Math.min(cy * CHUNK + CHUNK, h),
+      LAYER_COUNT,
+      layerBottomY,
+      layerTopY,
+    );
+    if (!geom.indices.length) return null;
+    const mesh = new Mesh(`cave-${cx}-${cy}`, this.scene);
+    const vd = new VertexData();
+    vd.positions = geom.positions;
+    vd.indices = geom.indices;
+    vd.normals = geom.normals;
+    vd.colors = geom.colors;
+    vd.applyToMesh(mesh, false);
+    mesh.material = this.caveMat;
+    mesh.receiveShadows = false;
+    mesh.isPickable = true;
+    mesh.metadata = { cave: true };
     mesh.freezeWorldMatrix();
     return mesh;
   }
@@ -1302,13 +1516,43 @@ export class Renderer3D {
     }
     const bx = Math.round(this.cam.target.x / TREE_DRAW_STEP);
     const bz = Math.round(this.cam.target.z / TREE_DRAW_STEP);
+    this.treeReach = this.viewTreeReach();
     // The trees follow the view: the key carries the camera pose, so turning or
     // zooming rebuilds the instance list.
-    const view = `${bx},${bz}:${Math.round(this.cam.alpha * 12)},${Math.round(this.cam.beta * 12)},${Math.round(this.cam.radius)}`;
+    const view = `${bx},${bz}:${Math.round(this.cam.alpha * 12)},${Math.round(this.cam.beta * 12)},${Math.ceil(this.treeReach)}`;
     const key = `${this.state.seed}:${this.state.w}x${this.state.h}:${this.state.nodes.size}:${gone}:${ids}:${this.state.terrainVer}:${view}`;
     if (key === this.decoKey) return;
     this.decoKey = key;
     this.buildDecorations();
+  }
+
+  /**
+   * How far the ground is seen from the camera focus, in tiles: the top
+   * corners of the screen are unprojected onto the ground. The radius of the
+   * trees follows the zoom, so pulling the camera back does not show the end
+   * of the forest. In first person the eye looks at the horizon: the radius
+   * stays fixed.
+   */
+  private viewTreeReach(): number {
+    if (this.firstPerson) return TREE_DRAW_RADIUS;
+    const engine = this.scene.getEngine();
+    const w = engine.getRenderWidth();
+    const h = engine.getRenderHeight();
+    const groundY = this.cam.target.y - 0.9;
+    const view = this.cam.getViewMatrix();
+    const proj = this.cam.getProjectionMatrix();
+    let far = 0;
+    for (const px of [0, w]) {
+      const p = Vector3.Unproject(new Vector3(px, 0, 0), w, h, Matrix.Identity(), view, proj);
+      const d = p.subtract(this.cam.position);
+      // A ray at or above the horizon never meets the ground.
+      if (d.y > -1e-4) return TREE_VIEW_MAX;
+      const t = (groundY - this.cam.position.y) / d.y;
+      const gx = this.cam.position.x + d.x * t - this.cam.target.x;
+      const gz = this.cam.position.z + d.z * t - this.cam.target.z;
+      far = Math.max(far, Math.hypot(gx, gz));
+    }
+    return clamp(far + TREE_VIEW_MARGIN, TREE_VIEW_MIN, TREE_VIEW_MAX);
   }
 
   private buildDecorations(): void {
@@ -1317,7 +1561,7 @@ export class Renderer3D {
     // camera comes near it.
     const focusX = this.cam.target.x;
     const focusZ = this.cam.target.z;
-    const reach = TREE_DRAW_RADIUS * TREE_DRAW_RADIUS;
+    const reach = this.treeReach * this.treeReach;
     // The view is a wedge, not the whole circle around the player, and a thin
     // instance mesh culls nothing on its own: every instance in its buffer is
     // sent to the GPU. The six planes keep the far sides of the map out.
@@ -1618,7 +1862,11 @@ export class Renderer3D {
 
       if (p.act && p.act.kind === 'dig' && now - rec.dustAt > 240 && p.act.x !== undefined && p.act.y !== undefined) {
         rec.dustAt = now;
-        this.emitDust(p.act.x + 0.5, this.tileY(p.act.x, p.act.y) + 0.15, p.act.y + 0.5, p.id === this.state.youId ? 9 : 4);
+        const dy =
+          p.act.layer !== undefined
+            ? layerBottomY(p.act.layer) + 0.4
+            : this.tileY(p.act.x, p.act.y) + 0.15;
+        this.emitDust(p.act.x + 0.5, dy, p.act.y + 0.5, p.id === this.state.youId ? 9 : 4);
       }
 
       if (rec.avatar.animated) {

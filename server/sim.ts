@@ -16,7 +16,14 @@ import {
 import {
   BOAT_Y,
   BUILD_RANGE,
+  CELL_REACH,
+  cleanDug,
   DIG_RANGE,
+  LAYER_COUNT,
+  PLAYER_HEIGHT,
+  layerBottomY,
+  layerDug,
+  layerTopY,
   GATHER_RANGE,
   GRAVITY,
   GROW_BAND,
@@ -98,6 +105,8 @@ interface DigJob {
   y: number;
   fill: boolean;
   progress: number;
+  /** Cave layer to dig or fill; undefined = the old column cut or fill. */
+  layer?: number;
 }
 
 export interface SP {
@@ -148,6 +157,8 @@ interface SaveFile {
   spawnY?: number;
   /** Dug tiles: [index, cuts]. */
   cuts?: [number, number][];
+  /** Dug underground layers: [index, mask], one bit per layer. */
+  dug?: [number, number][];
   /** Buried veins already found (indices), so they do not appear again. */
   veins?: number[];
   /** Trees planted from saplings: they grow again when the room loads. */
@@ -204,6 +215,8 @@ export class Room {
   savedPlayers: Record<string, SavedPlayer> = {};
   /** Dig cuts per tile (0 = original ground). */
   cuts: number[] = [];
+  /** Dug underground layers per tile: one bit per layer. */
+  dug: number[] = [];
   /** Original ground: filling never goes above it. */
   private baseTiles: number[] = [];
   private baseHeights: number[] = [];
@@ -237,6 +250,7 @@ export class Room {
     this.baseTiles = this.world.tiles.slice();
     this.baseHeights = this.world.heights.slice();
     this.cuts = new Array<number>(this.world.w * this.world.h).fill(0);
+    this.dug = new Array<number>(this.cuts.length).fill(0);
     for (const v of this.world.buried) {
       this.buried.set(v.y * this.world.w + v.x, { type: v.type, depth: v.depth, taken: false });
     }
@@ -259,6 +273,12 @@ export class Room {
         // A dirt pile lifts the ground, so a body stands on top of it.
         this.world.heights[i] = this.heightFor(i, cut);
         this.settleTile(i, cut);
+      }
+      // Dug underground cells. Saves without `dug` start with solid ground.
+      for (const [i, mask] of saved.dug ?? []) {
+        if (!Number.isInteger(i) || i < 0 || i >= this.dug.length) continue;
+        const m = cleanDug(mask);
+        if (m) this.dug[i] = m;
       }
       for (const i of saved.veins ?? []) {
         const v = this.buried.get(i);
@@ -341,7 +361,11 @@ export class Room {
     }
     this.savedPlayers = players;
     const cuts: [number, number][] = [];
-    for (let i = 0; i < this.cuts.length; i++) if (this.cuts[i] !== 0) cuts.push([i, this.cuts[i]]);
+    const dug: [number, number][] = [];
+    for (let i = 0; i < this.cuts.length; i++) {
+      if (this.cuts[i] !== 0) cuts.push([i, this.cuts[i]]);
+      if (this.dug[i] !== 0) dug.push([i, this.dug[i]]);
+    }
     const veins: number[] = [];
     for (const [i, v] of this.buried) if (v.taken) veins.push(i);
     const planted: { id: number; x: number; y: number }[] = [];
@@ -357,6 +381,7 @@ export class Room {
       spawnX: this.spawnX,
       spawnY: this.spawnY,
       cuts,
+      dug,
       veins,
       planted,
       nodes: [...this.nodes.values()].map((n) => ({ id: n.id, gone: n.gone, regrowAt: n.regrowAt })),
@@ -533,7 +558,14 @@ export class Room {
 
   playerInfo(p: SP): PlayerInfo {
     const act = p.dig
-      ? { kind: 'dig' as const, nodeId: -1, progress: p.dig.progress, x: p.dig.x, y: p.dig.y }
+      ? {
+          kind: 'dig' as const,
+          nodeId: -1,
+          progress: p.dig.progress,
+          x: p.dig.x,
+          y: p.dig.y,
+          layer: p.dig.layer,
+        }
       : p.job
         ? { kind: 'gather' as const, nodeId: p.job.nodeId, progress: p.job.progress }
         : null;
@@ -568,6 +600,7 @@ export class Room {
       tiles: this.world.tiles,
       heights: this.world.heights,
       cuts: this.cuts,
+      dug: this.dug,
       nodes: [...this.nodes.values()].map((n) => ({ ...n })),
       structures: [...this.structures.values()].map((s) => ({ ...s })),
       players: [...this.players.values()].map((q) => this.playerInfo(q)),
@@ -803,8 +836,11 @@ export class Room {
 
   // ---------- terrain editing ----------
 
-  /** Starts a dig (or fill) on one tile. The change happens at the end of the strike. */
-  private startTerrain(p: SP, x: number, y: number, fill: boolean): void {
+  /**
+   * Starts a dig (or fill) on one tile, or on one cave layer of a tile when
+   * `layer` is given. The change happens at the end of the strike.
+   */
+  private startTerrain(p: SP, x: number, y: number, fill: boolean, layer?: number): void {
     if (p.boat) {
       this.toast(p, 'Get out of the boat (V) to work the ground.', 'bad');
       return;
@@ -814,9 +850,11 @@ export class Room {
     if (p.dig) return;
     const i = y * this.world.w + x;
     const tile = this.world.tiles[i];
-    if (Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y) > DIG_RANGE) {
-      this.toast(p, 'Get closer to the ground.', 'bad');
-      return;
+    if (layer === undefined) {
+      if (Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y) > DIG_RANGE) {
+        this.toast(p, 'Get closer to the ground.', 'bad');
+        return;
+      }
     }
     const node = this.nodeAt(x, y);
     if (node && !node.gone) {
@@ -825,6 +863,58 @@ export class Room {
     }
     if (this.structAt(x, y)) {
       this.toast(p, 'There is a building there.', 'bad');
+      return;
+    }
+    // Cave layers: one cell of earth next to open air.
+    if (layer !== undefined) {
+      if (!Number.isInteger(layer) || layer < 0 || layer >= LAYER_COUNT) return;
+      // Reach to the tile square itself, not to its centre: a cave wall is
+      // worked from close by, even when the tile centre is farther away.
+      const dx = Math.max(x - p.x, 0, p.x - (x + 1));
+      const dy = Math.max(y - p.y, 0, p.y - (y + 1));
+      if (Math.hypot(dx, dy) > DIG_RANGE) {
+        this.toast(p, 'Get closer to the ground.', 'bad');
+        return;
+      }
+      // The cell must be at body height (one cell of slack above or below).
+      const yb = layerBottomY(layer);
+      const yt = layerTopY(layer);
+      const gap = Math.max(0, yb - (p.alt + PLAYER_HEIGHT), p.alt - yt);
+      if (gap > CELL_REACH + 0.01) {
+        this.toast(p, 'That layer is out of reach.', 'bad');
+        return;
+      }
+      if (fill) {
+        if (!layerDug(this.dug[i], layer)) {
+          this.toast(p, 'There is no open cell there.', 'bad');
+          return;
+        }
+        if (this.playerInCell(x, y, layer)) {
+          this.toast(p, 'Someone is in the way.', 'bad');
+          return;
+        }
+        if ((p.inv.soil ?? 0) <= 0) {
+          this.toast(p, 'No soil left. Dig soft ground to get more.', 'bad');
+          return;
+        }
+        this.pay(p, { soil: 1 });
+      } else {
+        if (!this.earthAt(x, y, layer)) {
+          this.toast(p, 'There is no ground in that layer.', 'bad');
+          return;
+        }
+        if (!this.airNextTo(x, y, layer)) {
+          this.toast(p, 'Dig next to open air to open a layer.', 'bad');
+          return;
+        }
+        if (tile === TILE_ROCK && toolTier(p.inv, 'pickaxe') < 1) {
+          this.toast(p, 'Rock needs a stone pickaxe.', 'bad');
+          return;
+        }
+      }
+      p.move = null;
+      p.job = null;
+      p.dig = { x, y, fill, progress: 0, layer };
       return;
     }
     const cut = this.cuts[i];
@@ -866,6 +956,67 @@ export class Room {
   }
 
   /**
+   * Drawn top of a tile in world units: the smooth ground at its centre, or
+   * the top of a soil mound. Same rule as the client renderer.
+   */
+  private tileTopY(x: number, y: number): number {
+    const w = this.world.w;
+    const h = this.world.h;
+    const i = y * w + x;
+    if (this.cuts[i] < 0) return elevationY(this.world.heights[i]);
+    return groundY(this.world.heights, w, h, x + 0.5, y + 0.5);
+  }
+
+  /** Earth in a layer of a tile: below the tile top and not dug. */
+  private earthAt(x: number, y: number, k: number): boolean {
+    if (x < 0 || y < 0 || x >= this.world.w || y >= this.world.h) return false;
+    const i = y * this.world.w + x;
+    if (!(layerBottomY(k) < this.tileTopY(x, y) - 0.02)) return false;
+    return !layerDug(this.dug[i], k);
+  }
+
+  /** Air in a layer of a tile: above the tile top, or already dug. */
+  private airAt(x: number, y: number, k: number): boolean {
+    if (x < 0 || y < 0 || x >= this.world.w || y >= this.world.h) return false;
+    if (k < 0 || k >= LAYER_COUNT) return false;
+    return !this.earthAt(x, y, k);
+  }
+
+  /**
+   * A layer cell next to open air: above, on a side, below, or above a dug
+   * cell. Only such a cell can be dug. Earth without support never falls.
+   */
+  private airNextTo(x: number, y: number, k: number): boolean {
+    if (k + 1 >= LAYER_COUNT || this.airAt(x, y, k + 1)) return true;
+    return (
+      this.airAt(x - 1, y, k) ||
+      this.airAt(x + 1, y, k) ||
+      this.airAt(x, y - 1, k) ||
+      this.airAt(x, y + 1, k) ||
+      this.airAt(x, y, k - 1)
+    );
+  }
+
+  /**
+   * A body inside a hole or tunnel cell (it cannot be filled in). A player
+   * standing on the ground above the cell is not in the way.
+   */
+  private playerInCell(x: number, y: number, k: number): boolean {
+    const top = this.tileTopY(x, y);
+    const yb = layerBottomY(k);
+    const yt = layerTopY(k);
+    for (const pl of this.players.values()) {
+      if (pl.boat) continue;
+      if (pl.x + 0.3 < x || pl.x - 0.3 > x + 1) continue;
+      if (pl.y + 0.3 < y || pl.y - 0.3 > y + 1) continue;
+      // Only a body that is below the ground top (in the hole) is trapped.
+      if (pl.alt >= top - 0.25) continue;
+      if (pl.alt < yt && pl.alt + PLAYER_HEIGHT > yb) return true;
+    }
+    return false;
+  }
+
+  /**
    * Ground height of a tile after its cuts. A pit goes down; a dirt pile lifts
    * the mesh, so the ground slopes up into the pile and a body can stand on it.
    */
@@ -896,12 +1047,12 @@ export class Room {
     return false;
   }
 
-  dig(p: SP, x: number, y: number): void {
-    this.startTerrain(p, x, y, false);
+  dig(p: SP, x: number, y: number, layer?: number): void {
+    this.startTerrain(p, x, y, false, layer);
   }
 
-  fill(p: SP, x: number, y: number): void {
-    this.startTerrain(p, x, y, true);
+  fill(p: SP, x: number, y: number, layer?: number): void {
+    this.startTerrain(p, x, y, true, layer);
   }
 
   /** Plants a sapling: a new tree grows, or the stump grows back. */
@@ -973,8 +1124,45 @@ export class Room {
     d.progress = Math.min(1, d.progress + dt * (d.fill ? 1.7 : 1.05));
     if (d.progress < 1) return;
     p.dig = null;
-    if (d.fill) this.applyFill(p, d.x, d.y);
-    else this.applyCut(p, d.x, d.y);
+    if (d.fill) {
+      if (d.layer === undefined) this.applyFill(p, d.x, d.y);
+      else this.applyFillCell(p, d.x, d.y, d.layer);
+    } else {
+      if (d.layer === undefined) this.applyCut(p, d.x, d.y);
+      else this.applyCutCell(p, d.x, d.y, d.layer);
+    }
+  }
+
+  /**
+   * One dug layer cell: the earth leaves the cell and soil or stone comes out.
+   * The earth above and beside the cell stays where it is: nothing collapses.
+   */
+  private applyCutCell(p: SP, x: number, y: number, k: number): void {
+    const i = y * this.world.w + x;
+    if (!this.earthAt(x, y, k) || !this.airNextTo(x, y, k)) return;
+    const tile = this.world.tiles[i];
+    if (tile === TILE_ROCK && toolTier(p.inv, 'pickaxe') < 1) return;
+    this.dug[i] |= 1 << k;
+    if (tile === TILE_ROCK) {
+      this.addItem(p, 'stone', 1);
+      this.toast(p, '+1 Stone', 'good');
+    } else {
+      this.addItem(p, 'soil', 1);
+      this.toast(p, '+1 Soil', 'good');
+    }
+    this.dirtyTerrain.add(i);
+    this.refreshWalk(x, y);
+  }
+
+  /** Fills one dug layer cell back with earth: 1 soil was paid at the start. */
+  private applyFillCell(p: SP, x: number, y: number, k: number): void {
+    const i = y * this.world.w + x;
+    const mask = this.dug[i];
+    if ((mask & (1 << k)) === 0) return;
+    this.dug[i] = mask & ~(1 << k);
+    this.dirtyTerrain.add(i);
+    this.refreshWalk(x, y);
+    this.toast(p, 'Cell filled.', 'good');
   }
 
   /** One cut: the ground goes down, soil or stone comes out, and a vein may show. */
@@ -1258,10 +1446,17 @@ export class Room {
     this.baseTiles = this.world.tiles.slice();
     this.baseHeights = this.world.heights.slice();
     const cuts = new Array<number>(nw * nh).fill(0);
+    const dug = new Array<number>(nw * nh).fill(0);
     for (let y = 0; y < oh; y++) {
-      for (let x = 0; x < ow; x++) cuts[(y + addT) * nw + (x + addL)] = this.cuts[y * ow + x];
+      for (let x = 0; x < ow; x++) {
+        const oi = y * ow + x;
+        const ni = (y + addT) * nw + (x + addL);
+        cuts[ni] = this.cuts[oi];
+        dug[ni] = this.dug[oi] ?? 0;
+      }
     }
     this.cuts = cuts;
+    this.dug = dug;
     const buried = new Map<number, { type: string; depth: number; taken: boolean }>();
     for (const [i, v] of this.buried) {
       const x = i % ow;
@@ -1510,10 +1705,10 @@ export class Room {
         this.gather(p, msg.nodeId);
         break;
       case 'dig':
-        this.dig(p, msg.x, msg.y);
+        this.dig(p, msg.x, msg.y, msg.layer);
         break;
       case 'fill':
-        this.fill(p, msg.x, msg.y);
+        this.fill(p, msg.x, msg.y, msg.layer);
         break;
       case 'plant':
         this.plant(p, msg.x, msg.y);
@@ -1568,6 +1763,7 @@ export class Room {
         h: this.world.heights[i],
         t: this.world.tiles[i],
         c: this.cuts[i],
+        dug: this.dug[i] ?? 0,
       }));
       base.terrain = terrain;
     }

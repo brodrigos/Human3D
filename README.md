@@ -12,7 +12,7 @@ A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down san
 - **Islands and sea**: deep ocean separates the lands. You can swim into the water on foot, or use a boat to cross it faster. You can dig the sea floor and stack soil to make a new shore.
 - **Biomes**: plains, forests, deserts and mountain ranges, each with its own ground color and resources.
 - **3D camera**: a perspective view that follows your character. Zoom with the wheel, drag with the middle mouse button to look around, and press `Q` (or the minimap buttons) to turn the view 90°. The minimap turns with it.
-- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). Fill gives the soil back into a hole, or places a soil block on open ground. Stack blocks as high as your soil allows; every block has the same height. A soil block is solid: walk around it, or jump to stand on top.
+- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). On a slope, click a lower layer to open one cave cell next to open air; the earth above stays (nothing falls). Fill gives the soil back into a hole, places a soil block on open ground, or fills a dug cave cell. Stack blocks as high as your soil allows; every block has the same height. A soil block is solid: walk around it, or jump to stand on top.
 - **Buried ore**: hidden coal and copper seams up to 7 cuts deep. The deeper the seam, the more ore it gives. A prospecting sign warns you when a seam is near.
 - **Trees, stones and saplings**: cutting a tree gives wood and 3 saplings, but it does not grow back. A planted sapling becomes a new tree. Loose stone and ore do not come back either.
 - **Crafting chain**: rope, stone hatchet, pickaxe, plank, brick, charcoal, copper bar, wire, hammer and boat.
@@ -132,7 +132,8 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 4. When the cut reaches the depth of the seam, the tile turns into rock and gives the ore: coal or copper.
 5. **Filling** (or `R`) costs 1 Soil. On a hole it gives back one cut. On open ground it places one soil block. You can stack blocks as high as you have soil; each block has the same height. Dig a block to get the soil back. A block is solid: walking into it stops you, and a jump lands on its top. One jump puts you on a single block; stack blocks as steps to go higher.
 6. Each tile takes up to 10 cuts. Cuts and fills use the same block height. You can dig below the water line and into the water floor; a deep pit below sea level looks like a pool.
-7. A deep seam gives more: a seam at depth 3 or more gives 2 ore per tile; at depth 6 or more it gives 3.
+7. **Cave layers**: click a slope face below the tile top to dig one layer cell at a time. A cell can only be dug if it holds earth and touches open air (above, on a side, or above a dug cell), within reach and at body height. Each cell gives 1 Soil, or 1 Stone on rock (a stone pickaxe is needed). Earth above or beside a dug cell never collapses. Clicking the top layer of a tile still uses the cuts above. Click inside a tunnel to dig the next cell across the wall, or switch to Fill to put 1 Soil back into a dug cell. The ground surface is clipped by the dug layers, so a tunnel mouth opens in a slope with no gaps. `?cave=test` digs a test tunnel into a hill slope near the player on that client only.
+8. A deep seam gives more: a seam at depth 3 or more gives 2 ore per tile; at depth 6 or more it gives 3.
 
 ### Trees, stones and saplings
 
@@ -183,7 +184,7 @@ The server has the last word: the client only asks for actions and draws the sta
 
 ## World saving
 
-Each room is saved to `data/rooms/<room>.json` every 30 seconds and when a player leaves. The file holds the map seed, the current world size, the dig cuts, the seams already found, the planted trees, the gathered resources, the buildings, the discoveries, the chests, the furnaces, the boat and the inventories.
+Each room is saved to `data/rooms/<room>.json` every 30 seconds and when a player leaves. The file holds the map seed, the current world size, the dig cuts, the dug underground layers, the seams already found, the planted trees, the gathered resources, the buildings, the discoveries, the chests, the furnaces, the boat and the inventories.
 
 The map grows on the server and each client rebuilds the new ground from the same seed. That keeps the world the same for everyone, even after it grows a lot.
 

@@ -31,6 +31,8 @@ export interface ActInfo {
   /** Dig target, in tiles. */
   x?: number;
   y?: number;
+  /** Cave layer being dug or filled (see constants.ts). */
+  layer?: number;
 }
 
 /** A ground tile that changed (pit, fill or exposed vein). */
@@ -39,6 +41,8 @@ export interface TerrainEdit {
   h: number;
   t: number;
   c: number;
+  /** Dug underground layers: one bit per layer (see constants.ts). */
+  dug: number;
 }
 
 export interface PlayerInfo {
@@ -112,6 +116,8 @@ export interface WelcomeMsg {
   heights: number[];
   /** Dig cuts per tile (0 = original ground). */
   cuts: number[];
+  /** Dug underground layers per tile: one bit per layer (see constants.ts). */
+  dug: number[];
   nodes: NodeInfo[];
   structures: StructureInfo[];
   players: PlayerInfo[];
@@ -160,8 +166,8 @@ export type ClientMsg =
   | { t: 'move'; dx: number; dy: number; run?: boolean }
   | { t: 'jump' }
   | { t: 'gather'; nodeId: number }
-  | { t: 'dig'; x: number; y: number }
-  | { t: 'fill'; x: number; y: number }
+  | { t: 'dig'; x: number; y: number; layer?: number }
+  | { t: 'fill'; x: number; y: number; layer?: number }
   | { t: 'plant'; x: number; y: number }
   | { t: 'boat' }
   | { t: 'stop' }

@@ -1,5 +1,14 @@
 import './style.css';
-import { BUILD_RANGE, DIG_RANGE, INTERACT_RANGE, TOKEN_RE } from '../shared/constants.ts';
+import {
+  BUILD_RANGE,
+  DIG_RANGE,
+  INTERACT_RANGE,
+  LAYER_COUNT,
+  TOKEN_RE,
+  layerOfY,
+  layerTopY,
+} from '../shared/constants.ts';
+import { cornerY, groundY } from '../shared/terrain.ts';
 import { NODES, buildDef, itemName, toolTier } from '../shared/data.ts';
 import {
   TILE_WATER,
@@ -94,11 +103,14 @@ class Game implements GameRef {
   private panning: { x: number; y: number } | null = null;
   /** The frame rate readout of `?fps=1`; null when the flag is off. */
   private fpsMeter: ((now: number) => void) | null = null;
+  /** `?cave=test`: draw a test cave shape near the player (client only). */
+  private caveTest = false;
 
   constructor() {
     this.canvas = document.getElementById('game') as HTMLCanvasElement;
     this.renderer = new Renderer3D(this.canvas, this.state);
     this.ui = new UI(this);
+    this.caveTest = new URLSearchParams(location.search).get('cave') === 'test';
 
     this.net.onWelcome = (m) => this.onWelcome(m);
     this.net.onTick = (m) => this.onTick(m);
@@ -144,8 +156,8 @@ class Game implements GameRef {
     if (next) this.placement = null;
     this.renderer.ghost = null;
     this.ui.applyPlacement();
-    if (next === 'dig') this.toast('Dig mode: click the ground near you.', 'info');
-    else if (next === 'fill') this.toast('Fill mode: click a hole or open ground. Each block uses 1 soil.', 'info');
+    if (next === 'dig') this.toast('Dig mode: click the ground, or a slope face to open a layer.', 'info');
+    else if (next === 'fill') this.toast('Fill mode: click a hole, open ground or a dug cave cell.', 'info');
     else if (next === 'plant') this.toast('Plant mode: click open ground. Uses 1 sapling.', 'info');
   }
 
@@ -223,10 +235,13 @@ class Game implements GameRef {
       const name = (nameInput.value.trim() || 'Anonymous').slice(0, 16);
       const room = sanitizeRoom(roomInput.value) || 'colonia';
       localStorage.setItem(NAME_KEY, name);
-      // Keep the test clock (`?hora=22`) when the join rewrites the address.
-      const hora = new URLSearchParams(location.search).get('hora');
+      // Keep the test flags (`?hora=22`, `?cave=test`) when the join rewrites the address.
+      const params = new URLSearchParams(location.search);
+      const hora = params.get('hora');
       const clock = hora === null ? '' : `&hora=${encodeURIComponent(hora)}`;
-      history.replaceState(null, '', `?sala=${encodeURIComponent(room)}${clock}`);
+      const cave = params.get('cave');
+      const caveArg = cave === null ? '' : `&cave=${encodeURIComponent(cave)}`;
+      history.replaceState(null, '', `?sala=${encodeURIComponent(room)}${clock}${caveArg}`);
       this.token = getToken();
       document.getElementById('join')?.classList.add('hidden');
       document.getElementById('loading')?.classList.remove('hidden');
@@ -257,7 +272,112 @@ class Game implements GameRef {
     for (const c of m.chat) this.ui.chat(c.from, c.color, c.text, !c.from);
     const you = this.state.you();
     if (you) this.renderer.focus(you.x, you.y);
+    if (this.caveTest) this.applyCaveTest();
     this.toast('Welcome to the colony. The map belongs to everyone.', 'good');
+  }
+
+  /**
+   * `?cave=test`: a one-layer tunnel, three tiles long, dug into the side of a
+   * hill near the player. The search picks a slope where the tunnel mouth in
+   * the terrain is tall and the hill covers the tunnel with a roof. Only this
+   * client sees it: it checks the layer mask render and never reaches the
+   * server or the save.
+   */
+  private applyCaveTest(): void {
+    const s = this.state;
+    const you = s.you();
+    if (!you || !s.w || !s.h) return;
+    const fanAt = (tx: number, ty: number): { y00: number; y10: number; y11: number; y01: number } | null => {
+      if (tx < 0 || ty < 0 || tx >= s.w || ty >= s.h) return null;
+      if (s.tiles[ty * s.w + tx] === TILE_WATER) return null;
+      if ((s.cuts[ty * s.w + tx] ?? 0) < 0) return null;
+      return {
+        y00: cornerY(s.heights, s.w, s.h, tx, ty),
+        y10: cornerY(s.heights, s.w, s.h, tx + 1, ty),
+        y11: cornerY(s.heights, s.w, s.h, tx + 1, ty + 1),
+        y01: cornerY(s.heights, s.w, s.h, tx, ty + 1),
+      };
+    };
+    const centerY = (tx: number, ty: number): number =>
+      groundY(s.heights, s.w, s.h, tx + 0.5, ty + 0.5);
+    const px = Math.floor(you.x);
+    const py = Math.floor(you.y);
+    const dirs: [number, number][] = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    let best: { bx: number; by: number; dx: number; dy: number; k: number; score: number } | null = null;
+    for (let ty = Math.max(0, py - 20); ty <= Math.min(s.h - 1, py + 20); ty++) {
+      for (let tx = Math.max(0, px - 20); tx <= Math.min(s.w - 1, px + 20); tx++) {
+        const dist = Math.hypot(tx - px, ty - py);
+        if (dist > 20) continue;
+        const f = fanAt(tx, ty);
+        if (!f) continue;
+        if (centerY(tx, ty) < 5) continue;
+        for (const [dx, dy] of dirs) {
+          // The tunnel enters the hill here and goes in (dx, dy); the mouth is
+          // on the side that faces the open ground behind it.
+          if (!fanAt(tx - dx, ty - dy)) continue;
+          let e0: number;
+          let e1: number;
+          if (dx === 1) {
+            e0 = f.y00;
+            e1 = f.y01;
+          } else if (dx === -1) {
+            e0 = f.y10;
+            e1 = f.y11;
+          } else if (dy === 1) {
+            e0 = f.y00;
+            e1 = f.y10;
+          } else {
+            e0 = f.y01;
+            e1 = f.y11;
+          }
+          const k = layerOfY(Math.min(e0, e1) - 0.001);
+          if (k < 1 || k >= LAYER_COUNT - 1) continue;
+          const yt = layerTopY(k);
+          // The mouth is the part of the face above the slope edge.
+          const mouth = yt - Math.max(e0, e1);
+          if (mouth < 0.2) continue;
+          // The hill must cover all three tiles with a roof.
+          let roof = Infinity;
+          for (let t = 0; t < 3; t++) {
+            const cx = tx + dx * t;
+            const cy = ty + dy * t;
+            if (!fanAt(cx, cy)) {
+              roof = -Infinity;
+              break;
+            }
+            roof = Math.min(roof, centerY(cx, cy) - yt);
+          }
+          if (roof < 0.2) continue;
+          const score = mouth * 1.5 + roof * 0.5 - dist * 0.04;
+          if (!best || score > best.score) best = { bx: tx, by: ty, dx, dy, k, score };
+        }
+      }
+    }
+    const digCell = (tx: number, ty: number, k: number): void => {
+      if (tx < 0 || ty < 0 || tx >= s.w || ty >= s.h) return;
+      if (k < 0 || k >= LAYER_COUNT) return;
+      const i = ty * s.w + tx;
+      s.dug[i] = (s.dug[i] ?? 0) | (1 << k);
+    };
+    if (best) {
+      for (let t = 0; t < 3; t++) digCell(best.bx + best.dx * t, best.by + best.dy * t, best.k);
+      s.terrainVer++;
+      this.toast(`Cave test: tunnel mouth at tile ${best.bx}, ${best.by}.`, 'info');
+      return;
+    }
+    // No hill nearby: a small shaft four cells deep on the tile beside the player.
+    const bx = px + 2;
+    const by = py;
+    if (bx < 0 || by < 0 || bx >= s.w || by >= s.h) return;
+    const top = layerOfY(centerY(bx, by) - 0.001);
+    for (let d = 0; d < 4; d++) digCell(bx, by, top - d);
+    s.terrainVer++;
+    this.toast(`Cave test: shaft at tile ${bx}, ${by}.`, 'info');
   }
 
   private onTick(m: TickMsg): void {
@@ -344,11 +464,16 @@ class Game implements GameRef {
         this.tooltip.classList.add('hidden');
         return;
       }
-      const tile = this.renderer.screenToTile(this.mouse.x, this.mouse.y);
       // A canopy belongs to its tree: hover the leaves and the tree lights up.
-      // During build/dig the ground tile wins, so the ghost stays on the map.
-      const tree = !this.placement && !this.digMode ? this.renderer.pickTree(this.mouse.x, this.mouse.y) : null;
-      this.renderer.hover = tree ? { x: tree.x, y: tree.y } : tile;
+      // During build/dig the target tile wins, so the ghost stays on the map.
+      if (this.digMode === 'dig' || this.digMode === 'fill') {
+        const aim = this.renderer.aimTerrain(this.mouse.x, this.mouse.y, this.digMode === 'fill');
+        this.renderer.hover = aim ? { x: aim.x, y: aim.y } : null;
+      } else {
+        const tile = this.renderer.screenToTile(this.mouse.x, this.mouse.y);
+        const tree = !this.placement && !this.digMode ? this.renderer.pickTree(this.mouse.x, this.mouse.y) : null;
+        this.renderer.hover = tree ? { x: tree.x, y: tree.y } : tile;
+      }
       this.refreshGhost();
       this.updateTooltip();
     });
@@ -474,16 +599,25 @@ class Game implements GameRef {
   }
 
   private pointerAction(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    if (this.digMode === 'dig' || this.digMode === 'fill') {
+      const aim = this.renderer.aimTerrain(
+        clientX - rect.left,
+        clientY - rect.top,
+        this.digMode === 'fill',
+      );
+      if (aim) this.tryTerrain(aim);
+      return;
+    }
     const tile = this.tileAtClient(clientX, clientY);
     if (this.placement) {
       if (tile) this.tryBuild(tile.x, tile.y);
       return;
     }
     if (this.digMode) {
-      if (tile) this.tryTerrain(tile.x, tile.y);
+      if (tile) this.tryTerrain({ x: tile.x, y: tile.y });
       return;
     }
-    const rect = this.canvas.getBoundingClientRect();
     const tree = this.renderer.pickTree(clientX - rect.left, clientY - rect.top);
     const node = tree ?? (tile ? this.state.nodeAt(tile.x, tile.y) : undefined);
     if (node) {
@@ -506,16 +640,29 @@ class Game implements GameRef {
     this.walkSide = 1;
   }
 
-  /** Dig or fill: close by, send the action. */
-  private tryTerrain(tx: number, ty: number): void {
+  /** Dig or fill: close by, send the action (with its cave layer when there is one). */
+  private tryTerrain(target: { x: number; y: number; layer?: number }): void {
     const you = this.state.you();
     if (!you) return;
-    if (Math.hypot(tx + 0.5 - you.x, ty + 0.5 - you.y) > DIG_RANGE) {
+    const { x: tx, y: ty, layer } = target;
+    // A cave layer is worked from the tile edge: measure to the tile square.
+    const reach =
+      layer !== undefined
+        ? Math.hypot(
+            Math.max(tx - you.x, 0, you.x - (tx + 1)),
+            Math.max(ty - you.y, 0, you.y - (ty + 1)),
+          )
+        : Math.hypot(tx + 0.5 - you.x, ty + 0.5 - you.y);
+    if (reach > DIG_RANGE) {
       this.toast('Get closer with WASD or the arrow keys.', 'bad');
       return;
     }
-    const action = this.digMode === 'fill' ? 'fill' : this.digMode === 'plant' ? 'plant' : 'dig';
-    this.send({ t: action, x: tx, y: ty });
+    if (this.digMode === 'plant') {
+      this.send({ t: 'plant', x: tx, y: ty });
+      return;
+    }
+    const t = this.digMode === 'fill' ? 'fill' : 'dig';
+    this.send({ t, x: tx, y: ty, layer });
   }
 
   private tileAtClient(clientX: number, clientY: number): { x: number; y: number } | null {

@@ -49,6 +49,50 @@ export function digHeight(base: number, cuts: number): number {
   return base - digDepth(cuts);
 }
 
+/**
+ * Underground cells. A tunnel is one cell high (1.12 units). The layers are
+ * absolute: the same height across the map, so a tunnel in a low tile lines
+ * up with the hill beside it. Layer k spans world Y from layerBottomY(k) to
+ * layerTopY(k). 24 layers reach from -8.96 (deep sea floor) to 17.92 (above
+ * the highest mound), one bit each in the 32-bit `dug` mask of a tile.
+ */
+export const CELL_H = DIG_STEP * H_SCALE;
+/** Vertical slack for working a layer: a cell this far from the body is still in reach. */
+export const CELL_REACH = CELL_H;
+export const LAYER_MIN = -8;
+export const LAYER_COUNT = 24;
+/** All 24 layer bits: the only bits a tile `dug` mask may hold. */
+export const DUG_ALL = (1 << LAYER_COUNT) - 1;
+
+/** Layer index that holds world Y `y`. */
+export function layerOfY(y: number): number {
+  return Math.floor(y / CELL_H) - LAYER_MIN;
+}
+
+/** Bottom world Y of layer `k` (layer 0 is the lowest). */
+export function layerBottomY(k: number): number {
+  return (LAYER_MIN + k) * CELL_H;
+}
+
+/** Top world Y of layer `k`. */
+export function layerTopY(k: number): number {
+  return (LAYER_MIN + k + 1) * CELL_H;
+}
+
+/** True when layer `k` is dug in a tile `dug` mask. */
+export function layerDug(mask: number, k: number): boolean {
+  return k >= 0 && k < LAYER_COUNT && ((mask >> k) & 1) === 1;
+}
+
+/** Keeps only the real layer bits of a saved or received mask. */
+export function cleanDug(mask: unknown): number {
+  const n = Number(mask);
+  if (!Number.isFinite(n)) return 0;
+  return (n | 0) & DUG_ALL;
+}
+
+/** Body height in world units. Layers within one body height count as reachable. */
+export const PLAYER_HEIGHT = 1.8;
 /** Character speed in tiles per second. */
 export const PLAYER_SPEED = 3.6;
 /** Speed multiplier while Shift is held. */
