@@ -668,7 +668,7 @@ export class Renderer3D {
     this.hasSticksModel = !!models.sticks;
     this.hasClayModel = !!models.clay;
     if (models.pine) this.deco.pineTree = models.pine;
-    if (models.oak) this.deco.oakTree = models.oak;
+    if (models.birch) this.deco.birchTree = models.birch;
     if (models.palm) this.deco.palmTree = models.palm;
     if (models.stump) this.deco.stump = models.stump;
     if (models.stone) this.deco.stone = models.stone;
@@ -684,11 +684,11 @@ export class Renderer3D {
     const oldAll = [...this.deco.all];
     const all: (Mesh | undefined)[] = [
       this.deco.pineTree,
-      this.deco.oakTree,
+      this.deco.birchTree,
       this.deco.palmTree,
       this.deco.trunk,
       this.deco.pineLeaf,
-      this.deco.oakLeaf,
+      this.deco.birchLeaf,
       this.deco.frond,
       this.deco.coconut,
       this.deco.stone,
@@ -720,7 +720,7 @@ export class Renderer3D {
 
     const loaded = [
       models.pine,
-      models.oak,
+      models.birch,
       models.palm,
       models.stump,
       models.stone,
@@ -1108,15 +1108,15 @@ export class Renderer3D {
   private treeSpecies(
     node: NodeInfo,
     r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3),
-  ): 'pine' | 'oak' | 'palm' {
+  ): 'pine' | 'birch' | 'palm' {
     const t = this.state.tiles[node.y * this.state.w + node.x];
-    return t === TILE_SAND || (t === TILE_GRASS && r < 0.12) ? 'palm' : r < 0.5 ? 'pine' : 'oak';
+    return t === TILE_SAND || (t === TILE_GRASS && r < 0.12) ? 'palm' : r < 0.5 ? 'pine' : 'birch';
   }
 
   /** The tree's species, shown in the hover tooltip. */
   treeLabel(node: NodeInfo): string {
     const species = this.treeSpecies(node);
-    const base = species === 'pine' ? 'Pine' : species === 'oak' ? 'Oak' : 'Palm';
+    const base = species === 'pine' ? 'Pine' : species === 'birch' ? 'Birch' : 'Palm';
     return node.gone ? `${base} Stump` : `${base} Tree`;
   }
 
@@ -2136,14 +2136,14 @@ export class Renderer3D {
           const tree =
             species === 'pine'
               ? this.deco.pineTree
-              : species === 'oak'
-                ? this.deco.oakTree
+              : species === 'birch'
+                ? this.deco.birchTree
                 : this.deco.palmTree;
           if (tree) {
             const width =
               (species === 'pine'
                 ? 1.15 + r * 0.25
-                : species === 'oak'
+                : species === 'birch'
                   ? 0.95 + r * 0.2
                   : 1.05 + r * 0.2) * TREE_WIDTH;
             const height = width * (TREE_HEIGHT / TREE_WIDTH);
@@ -2163,7 +2163,7 @@ export class Renderer3D {
               const idx = add(this.deco.pineLeaf, m, tile);
               parts.push({ mesh: this.deco.pineLeaf, index: idx, base: m });
             }
-          } else if (species === 'oak') {
+          } else if (species === 'birch') {
             const trunkH = (1.35 + r2 * 0.75) * TREE_HEIGHT;
             const s = (0.9 + r * 0.35) * TREE_WIDTH;
             const trunkM = instanceMatrix(cx, y, cz, yaw, s, trunkH, s);
@@ -2171,8 +2171,8 @@ export class Renderer3D {
             parts.push({ mesh: this.deco.trunk, index: ti, base: trunkM });
             const crown = (1.5 + r2 * 0.5) * TREE_WIDTH;
             const m1 = instanceMatrix(cx, y + trunkH + crown * 0.22, cz, yaw, crown, crown * 0.9, crown);
-            const i1 = add(this.deco.oakLeaf, m1, tile);
-            parts.push({ mesh: this.deco.oakLeaf, index: i1, base: m1 });
+            const i1 = add(this.deco.birchLeaf, m1, tile);
+            parts.push({ mesh: this.deco.birchLeaf, index: i1, base: m1 });
             const m2 = instanceMatrix(
               cx + Math.cos(yaw) * crown * 0.32,
               y + trunkH + crown * 0.4,
@@ -2182,8 +2182,8 @@ export class Renderer3D {
               crown * 0.55,
               crown * 0.62,
             );
-            const i2 = add(this.deco.oakLeaf, m2, tile);
-            parts.push({ mesh: this.deco.oakLeaf, index: i2, base: m2 });
+            const i2 = add(this.deco.birchLeaf, m2, tile);
+            parts.push({ mesh: this.deco.birchLeaf, index: i2, base: m2 });
           } else {
             const trunkH = (2.1 + r2 * 0.8) * TREE_HEIGHT;
             const tilt = (r - 0.5) * 0.3;

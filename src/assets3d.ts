@@ -41,7 +41,7 @@ export interface AvatarModels {
 
 export interface GameModels {
   pine?: Mesh;
-  oak?: Mesh;
+  birch?: Mesh;
   palm?: Mesh;
   stump?: Mesh;
   stone?: Mesh;
@@ -248,7 +248,7 @@ function tintedClone(
 export async function loadGameModels(scene: Scene): Promise<GameModels> {
   const [
     pine,
-    oak,
+    birch,
     palm,
     stump,
     stone,
@@ -268,7 +268,7 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
     // The tree models come from different makers; one height in metres makes
     // the species the same size in the world.
     loadModel(scene, 'pine.glb', { name: 'pine-tree', height: 3.34 }),
-    loadModel(scene, 'oak.glb', { name: 'oak-tree', height: 3.34 }),
+    loadModel(scene, 'birch.glb', { name: 'birch-tree', height: 3.34 }),
     loadModel(scene, 'palm.glb', { name: 'palm-tree', height: 3.34 }),
     loadModel(scene, 'stump.glb', { name: 'tree-stump' }),
     loadModel(scene, 'rock.glb', { name: 'rock-node', tint: '#8d8c84' }),
@@ -288,7 +288,7 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
 
   return {
     pine: pine ?? undefined,
-    oak: oak ?? undefined,
+    birch: birch ?? undefined,
     palm: palm ?? undefined,
     stump: stump ?? undefined,
     stone: stone ?? undefined,

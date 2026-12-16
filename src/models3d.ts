@@ -68,7 +68,7 @@ export function clothMaterial(scene: Scene, color: string): StandardMaterial {
 export interface GameMats {
   trunk: StandardMaterial;
   pine: StandardMaterial;
-  oak: StandardMaterial;
+  birch: StandardMaterial;
   palm: StandardMaterial;
   rock: StandardMaterial;
   coal: StandardMaterial;
@@ -113,7 +113,7 @@ export function createMaterials(scene: Scene): GameMats {
   return {
     trunk: mat('bark', '#6f4c30', scene),
     pine: mat('pine', '#2a5030', scene),
-    oak: mat('oak', '#406b31', scene),
+    birch: mat('birch', '#406b31', scene),
     palm: mat('palm', '#4f7a33', scene),
     rock: mat('rock', '#8d8c84', scene, 0.8),
     coal: mat('coal', '#3c3c40', scene, 0.7),
@@ -186,12 +186,12 @@ function mergeParts(parts: Mesh[], name: string): Mesh {
 export interface DecoAssets {
   trunk: Mesh;
   pineLeaf: Mesh;
-  oakLeaf: Mesh;
+  birchLeaf: Mesh;
   frond: Mesh;
   coconut: Mesh;
   /** Single-mesh models loaded from 3D Valley, when available. */
   pineTree?: Mesh;
-  oakTree?: Mesh;
+  birchTree?: Mesh;
   palmTree?: Mesh;
   stone: Mesh;
   coal: Mesh;
@@ -212,8 +212,8 @@ export function createDecoAssets(scene: Scene, mats: GameMats): DecoAssets {
   pineLeaf.material = mats.pine;
   pineLeaf.convertToFlatShadedMesh();
 
-  const oakLeaf = sphere('deco-oak', 1, scene, 8);
-  oakLeaf.material = mats.oak;
+  const birchLeaf = sphere('deco-birch', 1, scene, 8);
+  birchLeaf.material = mats.birch;
 
   // A palm leaf: a flattened cone that is wide at the trunk and pointed at the tip.
   const frond = cylinder('deco-frond', 1, 0.02, 0.42, scene, 4);
@@ -289,14 +289,14 @@ export function createDecoAssets(scene: Scene, mats: GameMats): DecoAssets {
   const stump = lift(cylinder('deco-stump', 0.3, 0.34, 0.4, scene, 7), 0.15);
   stump.material = mats.stump;
 
-  const all = [trunk, pineLeaf, oakLeaf, frond, coconut, rock, coal, copper, iron, sticks, fiber, clay, stump];
+  const all = [trunk, pineLeaf, birchLeaf, frond, coconut, rock, coal, copper, iron, sticks, fiber, clay, stump];
   for (const m of all) {
     m.isPickable = false;
     m.receiveShadows = true;
     m.thinInstanceEnablePicking = true;
     m.alwaysSelectAsActiveMesh = false;
   }
-  return { trunk, pineLeaf, oakLeaf, frond, coconut, stone: rock, coal, copper, iron, sticks, fiber, clay, stump, all };
+  return { trunk, pineLeaf, birchLeaf, frond, coconut, stone: rock, coal, copper, iron, sticks, fiber, clay, stump, all };
 }
 
 // ---------- fire ----------
