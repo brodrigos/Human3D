@@ -407,6 +407,8 @@ export class Renderer3D {
   private alphaTarget = Math.PI / 2;
   private focusTarget = new Vector3(48, 2, 48);
   private readonly radiusBase = 30;
+  /** 0 on open ground, 1 with the feet inside a dug cave cell: lights the torch. */
+  private insideCell = 0;
   /** Local jump: the body leaves the ground at once, before the server replies. */
   private localAlt = 0;
   private localVz = 0;
@@ -1035,6 +1037,7 @@ export class Renderer3D {
 
     if (worldChanged) {
       for (const rec of this.chunks.values()) {
+        this.shadow.removeShadowCaster(rec.mesh);
         rec.mesh.dispose();
         rec.cave?.dispose();
       }
@@ -1051,6 +1054,7 @@ export class Renderer3D {
         const cur = this.chunks.get(key);
         if (cur && cur.sig === sig) continue;
         if (cur) {
+          this.shadow.removeShadowCaster(cur.mesh);
           cur.mesh.dispose();
           cur.cave?.dispose();
         }
@@ -1302,6 +1306,9 @@ export class Renderer3D {
     vd.applyToMesh(mesh, false);
     mesh.material = this.terrainMat;
     mesh.receiveShadows = true;
+    // The ground also casts shadows: above a cave it is the roof that keeps
+    // the sun off the walls and the floor below it.
+    this.shadow.addShadowCaster(mesh);
     mesh.isPickable = true;
     mesh.metadata = { ground: true };
     mesh.freezeWorldMatrix();
@@ -1380,7 +1387,7 @@ export class Renderer3D {
     vd.colors = geom.colors;
     vd.applyToMesh(mesh, false);
     mesh.material = this.caveMat;
-    mesh.receiveShadows = false;
+    mesh.receiveShadows = true;
     mesh.isPickable = true;
     mesh.metadata = { cave: true };
     mesh.freezeWorldMatrix();
@@ -1896,18 +1903,33 @@ export class Renderer3D {
       this.avatars.delete(id);
     }
 
-    // Torch of the local player: it lights the ground at night.
+    // Torch of the local player: it lights the ground at night, and the walls
+    // only when the feet are inside a dug cave cell. The roof already keeps
+    // the sun out through the shadow of the ground above it.
     const you = this.state.you();
     const local = you ? this.avatars.get(you.id) : null;
+    let inDug = 0;
+    if (local && you && !you.boat) {
+      const tx = Math.floor(local.pos.x);
+      const ty = Math.floor(local.pos.z);
+      const k = layerOfY(local.pos.y + 1e-6);
+      if (tx >= 0 && ty >= 0 && tx < this.state.w && ty < this.state.h && k >= 0 && k < LAYER_COUNT) {
+        const mask = this.state.dug[ty * this.state.w + tx] ?? 0;
+        if (layerDug(mask, k)) inDug = 1;
+      }
+    }
+    this.insideCell += (inDug - this.insideCell) * Math.min(1, dt * 9);
+    const ceil = local && inDug ? ceilingAt(this.state, local.pos.x, local.pos.z, local.pos.y) : Infinity;
     if (local) {
       const night = this.nightAt(now);
-      const on = night > 0.2;
+      const on = night > 0.2 || this.insideCell > 0.15;
       local.avatar.torch.setEnabled(on);
       const flicker = 0.85 + Math.sin(now * 0.013) * 0.08 + Math.sin(now * 0.031) * 0.05;
-      this.torchLight.intensity = on ? night * 3.1 * flicker : 0;
+      this.torchLight.intensity = on ? (night * 3.1 + this.insideCell * 2.4) * flicker : 0;
+      const handY = ceil === Infinity ? local.pos.y + 1.9 : Math.min(local.pos.y + 1.9, Math.max(local.pos.y + 0.25, ceil - 0.3));
       this.torchLight.position.set(
         local.pos.x + Math.cos(local.yaw) * 0.2,
-        local.pos.y + 1.9,
+        handY,
         local.pos.z + Math.sin(local.yaw) * 0.2,
       );
     } else {

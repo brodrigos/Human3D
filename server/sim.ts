@@ -16,6 +16,7 @@ import {
 import {
   BOAT_Y,
   BUILD_RANGE,
+  CELL_H,
   CELL_REACH,
   cleanDug,
   DIG_RANGE,
@@ -929,6 +930,8 @@ export class Room {
           this.toast(p, 'Rock needs a stone pickaxe.', 'bad');
           return;
         }
+        const vein = this.veinAtCell(x, y, layer);
+        if (vein && this.veinBlocked(p, vein)) return;
       }
       p.move = null;
       p.job = null;
@@ -958,14 +961,7 @@ export class Room {
       }
       const vein = this.buried.get(i);
       if (vein && !vein.taken && cut + 1 === vein.depth) {
-        if (toolTier(p.inv, 'pickaxe') < 1) {
-          this.toast(p, 'You hit ore: you need a stone pickaxe.', 'bad');
-          return;
-        }
-        if (vein.type === 'iron' && toolTier(p.inv, 'pickaxe') < 3) {
-          this.toast(p, 'Iron is too hard: you need a bronze pickaxe.', 'bad');
-          return;
-        }
+        if (this.veinBlocked(p, vein)) return;
       }
     }
     p.move = null;
@@ -991,6 +987,51 @@ export class Room {
     const i = y * this.world.w + x;
     if (!(layerBottomY(k) < this.tileTopY(x, y) - 0.02)) return false;
     return !layerDug(this.dug[i], k);
+  }
+
+  /**
+   * Hidden vein of a tile that sits in cave layer `k`: one cut is one cell
+   * high, so the seam is in the layer that holds its centre.
+   */
+  private veinAtCell(x: number, y: number, k: number): { type: string; depth: number; taken: boolean } | null {
+    const vein = this.buried.get(y * this.world.w + x);
+    if (!vein || vein.taken) return null;
+    return this.veinLayer(x, y, vein) === k ? vein : null;
+  }
+
+  /** Cave layer that holds the hidden vein of a tile, or -1. */
+  private veinLayer(x: number, y: number, vein: { depth: number }): number {
+    const vy = this.tileTopY(x, y) - (vein.depth - 0.5) * CELL_H;
+    const k = layerOfY(vy);
+    return k >= 0 && k < LAYER_COUNT ? k : -1;
+  }
+
+  /** Pickaxe tier gate for an ore vein: true when the tool is too weak. */
+  private veinBlocked(p: SP, vein: { type: string }): boolean {
+    const tier = toolTier(p.inv, 'pickaxe');
+    if (vein.type === 'iron' && tier < 3) {
+      this.toast(p, 'Iron is too hard: you need a bronze pickaxe.', 'bad');
+      return true;
+    }
+    if (tier < 1) {
+      this.toast(p, 'You hit ore: you need a stone pickaxe.', 'bad');
+      return true;
+    }
+    return false;
+  }
+
+  /** Marks a vein as taken and gives its ore (deep seams give more). */
+  private takeVein(p: SP, vein: { type: string; depth: number; taken: boolean }): void {
+    vein.taken = true;
+    const def = NODES[vein.type];
+    const drop = def?.yields[0];
+    const bonus = vein.depth >= 6 ? 3 : vein.depth >= 3 ? 2 : 1;
+    if (drop) {
+      const count = drop.count * bonus;
+      this.addItem(p, drop.item, count);
+      this.toast(p, `Vein found: +${count} ${itemName(drop.item)}!`, 'good');
+    }
+    this.systemChat(`${p.name} found ${def?.name ?? vein.type} while digging.`);
   }
 
   /** Air in a layer of a tile: above the tile top, or already dug. */
@@ -1168,6 +1209,9 @@ export class Room {
       this.addItem(p, 'soil', 1);
       this.toast(p, '+1 Soil', 'good');
     }
+    // A seam at this height can be mined straight from the cave cell.
+    const vein = this.veinAtCell(x, y, k);
+    if (vein) this.takeVein(p, vein);
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
   }
@@ -1209,18 +1253,8 @@ export class Room {
     if (tile === TILE_ROCK) this.addItem(p, 'stone', 1);
     else this.addItem(p, 'soil', 1);
     if (hitVein && vein) {
-      vein.taken = true;
       this.world.tiles[i] = TILE_ROCK;
-      const def = NODES[vein.type];
-      const drop = def?.yields[0];
-      // A deep vein is bigger: it yields 2 to 3 times more than a surface vein.
-      const bonus = vein.depth >= 6 ? 3 : vein.depth >= 3 ? 2 : 1;
-      if (drop) {
-        const count = drop.count * bonus;
-        this.addItem(p, drop.item, count);
-        this.toast(p, `Vein found: +${count} ${itemName(drop.item)}!`, 'good');
-      }
-      this.systemChat(`${p.name} found ${def?.name ?? vein.type} while digging.`);
+      this.takeVein(p, vein);
     } else if (tile === TILE_ROCK) {
       this.toast(p, '+1 Stone', 'good');
     } else {
@@ -1480,6 +1514,11 @@ export class Room {
       const x = i % ow;
       const y = (i / ow) | 0;
       buried.set((y + addT) * nw + (x + addL), v);
+    }
+    // The new band brings its own hidden veins; the old area keeps its state.
+    for (const v of this.world.buried) {
+      const idx = v.y * nw + v.x;
+      if (!buried.has(idx)) buried.set(idx, { type: v.type, depth: v.depth, taken: false });
     }
     this.buried = buried;
     // Open pits, dirt piles and veins stay on the new ground.
