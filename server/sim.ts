@@ -16,10 +16,14 @@ import {
 import {
   BOAT_Y,
   BUILD_RANGE,
+  CAVE_LAYERS,
   CELL_H,
   CELL_REACH,
+  caveCellBits,
+  caveTopLayer,
   cleanDug,
   DIG_RANGE,
+  dugCellTop,
   LAYER_COUNT,
   PLAYER_HEIGHT,
   layerBottomY,
@@ -66,6 +70,7 @@ import {
   airStep,
   bodyHeight,
   canRise,
+  dugTopAt,
   floorAt,
   solidInBand,
   terrainTop,
@@ -856,6 +861,29 @@ export class Room {
   // ---------- terrain editing ----------
 
   /**
+   * Top layer of the two-layer cave cell a layer action works on. In a dug
+   * run it is the pair that holds the aimed layer. A wall at the height of
+   * the cell the feet are in keeps that cell's top, so the new cell lines up
+   * with the floor and ceiling of the tunnel.
+   */
+  private caveCellTop(p: SP, x: number, y: number, layer: number): number {
+    const w = this.world.w;
+    const mask = this.dug[y * w + x] ?? 0;
+    if (layerDug(mask, layer)) return dugCellTop(mask, layer);
+    const ptx = Math.floor(p.x);
+    const pty = Math.floor(p.y);
+    if (ptx >= 0 && pty >= 0 && ptx < w && pty < this.world.h) {
+      const pm = this.dug[pty * w + ptx] ?? 0;
+      const fk = layerOfY(p.alt + 1e-6);
+      if (layerDug(pm, fk)) {
+        const top = dugCellTop(pm, fk);
+        if (layer >= top - 1 && layer <= top) return top;
+      }
+    }
+    return caveTopLayer(layer);
+  }
+
+  /**
    * Starts a dig (or fill) on one tile, or on one cave layer of a tile when
    * `layer` is given. The change happens at the end of the strike.
    */
@@ -884,9 +912,11 @@ export class Room {
       this.toast(p, 'There is a building there.', 'bad');
       return;
     }
-    // Cave layers: one cell of earth next to open air.
+    // Cave cells: two layers of earth next to open air, so the body stands upright.
     if (layer !== undefined) {
       if (!Number.isInteger(layer) || layer < 0 || layer >= LAYER_COUNT) return;
+      const top = this.caveCellTop(p, x, y, layer);
+      const lo = top - 1;
       // Reach to the tile square itself, not to its centre: a cave wall is
       // worked from close by, even when the tile centre is farther away.
       const dx = Math.max(x - p.x, 0, p.x - (x + 1));
@@ -895,47 +925,47 @@ export class Room {
         this.toast(p, 'Get closer to the ground.', 'bad');
         return;
       }
-      // The cell must be at body height (one cell of slack above or below).
-      const yb = layerBottomY(layer);
-      const yt = layerTopY(layer);
+      // The cell must be at body height (one layer of slack above or below).
+      const yb = layerBottomY(lo);
+      const yt = layerTopY(top);
       const gap = Math.max(0, yb - (p.alt + PLAYER_HEIGHT), p.alt - yt);
       if (gap > CELL_REACH + 0.01) {
         this.toast(p, 'That layer is out of reach.', 'bad');
         return;
       }
       if (fill) {
-        if (!layerDug(this.dug[i], layer)) {
+        if (!layerDug(this.dug[i], lo) || !layerDug(this.dug[i], top)) {
           this.toast(p, 'There is no open cell there.', 'bad');
           return;
         }
-        if (this.playerInCell(x, y, layer)) {
+        if (this.playerInCell(x, y, lo) || this.playerInCell(x, y, top)) {
           this.toast(p, 'Someone is in the way.', 'bad');
           return;
         }
-        if ((p.inv.soil ?? 0) <= 0) {
+        if ((p.inv.soil ?? 0) < CAVE_LAYERS) {
           this.toast(p, 'No soil left. Dig soft ground to get more.', 'bad');
           return;
         }
-        this.pay(p, { soil: 1 });
+        this.pay(p, { soil: CAVE_LAYERS });
       } else {
-        if (!this.earthAt(x, y, layer)) {
-          this.toast(p, 'There is no ground in that layer.', 'bad');
+        if (!this.earthAt(x, y, lo) || !this.earthAt(x, y, top)) {
+          this.toast(p, 'There is no ground in that cell.', 'bad');
           return;
         }
-        if (!this.airNextTo(x, y, layer)) {
-          this.toast(p, 'Dig next to open air to open a layer.', 'bad');
+        if (!this.airNextTo(x, y, lo) && !this.airNextTo(x, y, top)) {
+          this.toast(p, 'Dig next to open air to open a cell.', 'bad');
           return;
         }
         if (tile === TILE_ROCK && toolTier(p.inv, 'pickaxe') < 1) {
           this.toast(p, 'Rock needs a stone pickaxe.', 'bad');
           return;
         }
-        const vein = this.veinAtCell(x, y, layer);
+        const vein = this.veinAtCell(x, y, lo) ?? this.veinAtCell(x, y, top);
         if (vein && this.veinBlocked(p, vein)) return;
       }
       p.move = null;
       p.job = null;
-      p.dig = { x, y, fill, progress: 0, layer };
+      p.dig = { x, y, fill, progress: 0, layer: top };
       return;
     }
     const cut = this.cuts[i];
@@ -990,8 +1020,9 @@ export class Room {
   }
 
   /**
-   * Hidden vein of a tile that sits in cave layer `k`: one cut is one cell
-   * high, so the seam is in the layer that holds its centre.
+   * Hidden vein of a tile that sits in cave layer `k`: one cut is one layer
+   * high, so the seam is in the layer that holds its centre. A cave cell
+   * checks both of its layers.
    */
   private veinAtCell(x: number, y: number, k: number): { type: string; depth: number; taken: boolean } | null {
     const vein = this.buried.get(y * this.world.w + x);
@@ -1193,35 +1224,40 @@ export class Room {
   }
 
   /**
-   * One dug layer cell: the earth leaves the cell and soil or stone comes out.
-   * The earth above and beside the cell stays where it is: nothing collapses.
+   * One dug cave cell: both layers of earth leave the cell and soil or stone
+   * comes out (one per layer). The earth above and beside the cell stays where
+   * it is: nothing collapses.
    */
   private applyCutCell(p: SP, x: number, y: number, k: number): void {
     const i = y * this.world.w + x;
-    if (!this.earthAt(x, y, k) || !this.airNextTo(x, y, k)) return;
+    const top = caveTopLayer(k);
+    const lo = top - 1;
+    if (!this.earthAt(x, y, lo) || !this.earthAt(x, y, top)) return;
+    if (!this.airNextTo(x, y, lo) && !this.airNextTo(x, y, top)) return;
     const tile = this.world.tiles[i];
     if (tile === TILE_ROCK && toolTier(p.inv, 'pickaxe') < 1) return;
-    this.dug[i] |= 1 << k;
+    this.dug[i] = cleanDug(this.dug[i] | caveCellBits(top));
     if (tile === TILE_ROCK) {
-      this.addItem(p, 'stone', 1);
-      this.toast(p, '+1 Stone', 'good');
+      this.addItem(p, 'stone', CAVE_LAYERS);
+      this.toast(p, `+${CAVE_LAYERS} Stone`, 'good');
     } else {
-      this.addItem(p, 'soil', 1);
-      this.toast(p, '+1 Soil', 'good');
+      this.addItem(p, 'soil', CAVE_LAYERS);
+      this.toast(p, `+${CAVE_LAYERS} Soil`, 'good');
     }
-    // A seam at this height can be mined straight from the cave cell.
-    const vein = this.veinAtCell(x, y, k);
+    // A seam in either layer of the cell can be mined straight from the cave.
+    const vein = this.veinAtCell(x, y, lo) ?? this.veinAtCell(x, y, top);
     if (vein) this.takeVein(p, vein);
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
   }
 
-  /** Fills one dug layer cell back with earth: 1 soil was paid at the start. */
+  /** Fills one dug cave cell back with earth: 2 soil were paid at the start. */
   private applyFillCell(p: SP, x: number, y: number, k: number): void {
     const i = y * this.world.w + x;
-    const mask = this.dug[i];
-    if ((mask & (1 << k)) === 0) return;
-    this.dug[i] = mask & ~(1 << k);
+    const top = caveTopLayer(k);
+    const bits = caveCellBits(top);
+    if ((this.dug[i] & bits) === 0) return;
+    this.dug[i] = cleanDug(this.dug[i] & ~bits);
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
     this.toast(p, 'Cell filled.', 'good');
@@ -1720,7 +1756,7 @@ export class Room {
     if (!layerDug(body.dug[ty * body.w + tx] ?? 0, k)) {
       // A tunnel mouth opens on the surface: step up onto intact ground that
       // is not above the top of the cell the feet are in.
-      return !(topSolid(body, nx, ny) === top && top <= layerTopY(k) + 0.02);
+      return !(topSolid(body, nx, ny) === top && top <= dugTopAt(body, p.x, p.y, p.alt) + 0.02);
     }
     const h = bodyHeight(body, nx, ny, p.alt);
     return h <= 0.01 || solidInBand(body, nx, ny, p.alt, p.alt + h);

@@ -5,6 +5,8 @@ import {
   INTERACT_RANGE,
   LAYER_COUNT,
   TOKEN_RE,
+  caveCellBits,
+  caveTopLayer,
   layerOfY,
   layerTopY,
 } from '../shared/constants.ts';
@@ -156,7 +158,7 @@ class Game implements GameRef {
     if (next) this.placement = null;
     this.renderer.ghost = null;
     this.ui.applyPlacement();
-    if (next === 'dig') this.toast('Dig mode: click the ground, or a slope face to open a layer.', 'info');
+    if (next === 'dig') this.toast('Dig mode: click the ground, or a slope face to open a cave cell.', 'info');
     else if (next === 'fill') this.toast('Fill mode: click a hole, open ground or a dug cave cell.', 'info');
     else if (next === 'plant') this.toast('Plant mode: click open ground. Uses 1 sapling.', 'info');
   }
@@ -277,11 +279,11 @@ class Game implements GameRef {
   }
 
   /**
-   * `?cave=test`: a one-layer tunnel, three tiles long, dug into the side of a
+   * `?cave=test`: a two-layer tunnel, three tiles long, dug into the side of a
    * hill near the player. The search picks a slope where the tunnel mouth in
    * the terrain is tall and the hill covers the tunnel with a roof. Only this
-   * client sees it: it checks the layer mask render and never reaches the
-   * server or the save.
+   * client sees it: it checks the cave render and never reaches the server or
+   * the save.
    */
   private applyCaveTest(): void {
     const s = this.state;
@@ -335,13 +337,13 @@ class Game implements GameRef {
             e0 = f.y01;
             e1 = f.y11;
           }
-          const k = layerOfY(Math.min(e0, e1) - 0.001);
-          if (k < 1 || k >= LAYER_COUNT - 1) continue;
+          const k = caveTopLayer(layerOfY(Math.min(e0, e1) - 0.001));
+          if (k < 2 || k > LAYER_COUNT - 2) continue;
           const yt = layerTopY(k);
           // The mouth is the part of the face above the slope edge.
           const mouth = yt - Math.max(e0, e1);
           if (mouth < 0.2) continue;
-          // The hill must cover all three tiles with a roof.
+          // The hill must cover all three tiles with a roof above the cell.
           let roof = Infinity;
           for (let t = 0; t < 3; t++) {
             const cx = tx + dx * t;
@@ -352,7 +354,7 @@ class Game implements GameRef {
             }
             roof = Math.min(roof, centerY(cx, cy) - yt);
           }
-          if (roof < 0.2) continue;
+          if (roof < 0.05) continue;
           const score = mouth * 1.5 + roof * 0.5 - dist * 0.04;
           if (!best || score > best.score) best = { bx: tx, by: ty, dx, dy, k, score };
         }
@@ -360,9 +362,10 @@ class Game implements GameRef {
     }
     const digCell = (tx: number, ty: number, k: number): void => {
       if (tx < 0 || ty < 0 || tx >= s.w || ty >= s.h) return;
-      if (k < 0 || k >= LAYER_COUNT) return;
+      if (!Number.isInteger(k) || k < 0 || k >= LAYER_COUNT) return;
+      const top = caveTopLayer(k);
       const i = ty * s.w + tx;
-      s.dug[i] = (s.dug[i] ?? 0) | (1 << k);
+      s.dug[i] = (s.dug[i] ?? 0) | caveCellBits(top);
     };
     if (best) {
       for (let t = 0; t < 3; t++) digCell(best.bx + best.dx * t, best.by + best.dy * t, best.k);
@@ -374,8 +377,8 @@ class Game implements GameRef {
     const bx = px + 2;
     const by = py;
     if (bx < 0 || by < 0 || bx >= s.w || by >= s.h) return;
-    const top = layerOfY(centerY(bx, by) - 0.001);
-    for (let d = 0; d < 4; d++) digCell(bx, by, top - d);
+    const top = caveTopLayer(layerOfY(centerY(bx, by) - 0.001));
+    for (let d = 0; d < 4; d++) digCell(bx, by, top - d * 2);
     s.terrainVer++;
     this.toast(`Cave test: shaft at tile ${bx}, ${by}.`, 'info');
   }

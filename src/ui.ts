@@ -243,8 +243,8 @@ export class UI {
     const dig = this.game.digMode;
     this.buildHint.classList.toggle('hidden', !def && !dig);
     if (def) this.buildHintText.textContent = `Placing ${def.name} — click the map`;
-    else if (dig === 'dig') this.buildHintText.textContent = 'Digging — click the ground, or a slope face to open a layer';
-    else if (dig === 'fill') this.buildHintText.textContent = 'Filling — click a hole, open ground or a dug cave cell (1 soil per block)';
+    else if (dig === 'dig') this.buildHintText.textContent = 'Digging — click the ground, or a slope face to open a cave cell';
+    else if (dig === 'fill') this.buildHintText.textContent = 'Filling — click a hole, open ground or a dug cave cell (1 soil per block, 2 per cave cell)';
     else if (dig === 'plant') this.buildHintText.textContent = 'Planting — click open ground (1 sapling per tree)';
   }
 

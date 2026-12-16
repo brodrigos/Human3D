@@ -66,7 +66,7 @@ export class ClientState {
     this.tiles = m.tiles;
     this.heights = m.heights;
     this.cuts = m.cuts ?? new Array<number>(m.w * m.h).fill(0);
-    this.dug = m.dug ?? new Array<number>(m.w * m.h).fill(0);
+    this.dug = (m.dug ?? new Array<number>(m.w * m.h).fill(0)).map((v) => cleanDug(v));
     this.terrainVer++;
     this.nodes = new Map(m.nodes.map((n) => [n.id, n]));
     this.structures = new Map(m.structures.map((s) => [s.id, s]));

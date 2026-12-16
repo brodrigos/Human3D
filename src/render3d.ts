@@ -1856,7 +1856,7 @@ export class Renderer3D {
         rec.dustAt = now;
         const dy =
           p.act.layer !== undefined
-            ? layerBottomY(p.act.layer) + 0.4
+            ? layerBottomY(Math.max(0, p.act.layer - 1)) + 0.4
             : this.tileY(p.act.x, p.act.y) + 0.15;
         this.emitDust(p.act.x + 0.5, dy, p.act.y + 0.5, p.id === this.state.youId ? 9 : 4);
       }
@@ -2146,8 +2146,9 @@ export class Renderer3D {
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
       if (you) {
-        // The player body is 1.8 m tall: its eyes sit near 1.65 m. Under a low
-        // cave ceiling the body ducks, so the eyes stay under the ceiling.
+        // The player body is 1.8 m tall: its eyes sit near 1.65 m. A cave cell
+        // is 2.24 m high, so the body stands upright; the cap still keeps the
+        // eyes under any lower ceiling.
         const ceil = ceilingAt(this.state, px, pz, baseY);
         const eyeH = ceil === Infinity ? 1.65 : Math.min(1.65, Math.max(0.25, ceil - baseY - 0.15));
         const eye = baseY + eyeH;

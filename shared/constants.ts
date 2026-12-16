@@ -50,13 +50,19 @@ export function digHeight(base: number, cuts: number): number {
 }
 
 /**
- * Underground cells. A tunnel is one cell high (1.12 units). The layers are
- * absolute: the same height across the map, so a tunnel in a low tile lines
- * up with the hill beside it. Layer k spans world Y from layerBottomY(k) to
- * layerTopY(k). 24 layers reach from -8.96 (deep sea floor) to 17.92 (above
- * the highest mound), one bit each in the 32-bit `dug` mask of a tile.
+ * Underground cells. A cave cell is two layers high (2.24 units), so a body
+ * walks upright inside. The layers are absolute: the same height across the
+ * map, so a tunnel in a low tile lines up with the hill beside it. Layer k
+ * spans world Y from layerBottomY(k) to layerTopY(k). 24 layers reach from
+ * -8.96 (deep sea floor) to 17.92 (above the highest mound), one bit each in
+ * the 32-bit `dug` mask of a tile. A cave cell uses two adjacent bits: the
+ * lower layer and the top layer.
  */
 export const CELL_H = DIG_STEP * H_SCALE;
+/** Number of layers in one cave cell. */
+export const CAVE_LAYERS = 2;
+/** Height of a cave cell in world units: 2.24, enough for the 1.8 body. */
+export const CAVE_CELL_H = CELL_H * CAVE_LAYERS;
 /** Vertical slack for working a layer: a cell this far from the body is still in reach. */
 export const CELL_REACH = CELL_H;
 export const LAYER_MIN = -8;
@@ -84,11 +90,53 @@ export function layerDug(mask: number, k: number): boolean {
   return k >= 0 && k < LAYER_COUNT && ((mask >> k) & 1) === 1;
 }
 
-/** Keeps only the real layer bits of a saved or received mask. */
+/** Top layer of a new two-layer cave cell aimed at layer `k` (layers 1..23). */
+export function caveTopLayer(k: number): number {
+  return Math.max(1, Math.min(LAYER_COUNT - 1, Math.floor(k)));
+}
+
+/** Both layer bits of the cave cell whose top layer is `top`. */
+export function caveCellBits(top: number): number {
+  return (1 << (top - 1)) | (1 << top);
+}
+
+/**
+ * Top layer of the two-layer cell that holds layer `k` in a dug mask.
+ * A dug run is split into pairs from its bottom.
+ */
+export function dugCellTop(mask: number, k: number): number {
+  let low = k;
+  while (low > 0 && layerDug(mask, low - 1)) low--;
+  return low + Math.floor((k - low) / 2) * 2 + 1;
+}
+
+/**
+ * Keeps only the real layer bits of a saved or received mask and widens every
+ * odd dug run (a legacy one-layer stack) to two layers, so every cave cell is
+ * tall enough for the body. New masks have even runs and stay unchanged.
+ */
 export function cleanDug(mask: unknown): number {
   const n = Number(mask);
   if (!Number.isFinite(n)) return 0;
-  return (n | 0) & DUG_ALL;
+  let bits = (n | 0) & DUG_ALL;
+  for (let pass = 0; pass < LAYER_COUNT; pass++) {
+    let add = 0;
+    for (let k = 0; k < LAYER_COUNT; k++) {
+      if (!layerDug(bits, k)) continue;
+      let end = k;
+      while (end + 1 < LAYER_COUNT && layerDug(bits, end + 1)) end++;
+      if ((end - k + 1) % 2 === 1) {
+        // Widen down, or up from layer 0. A run joined to another one is
+        // fixed on the next pass.
+        const extra = k > 0 ? k - 1 : end + 1;
+        if (extra < LAYER_COUNT) add |= 1 << extra;
+      }
+      k = end;
+    }
+    if (!add) break;
+    bits |= add;
+  }
+  return bits;
 }
 
 /** Body height in world units. Layers within one body height count as reachable. */

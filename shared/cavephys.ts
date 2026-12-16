@@ -2,14 +2,12 @@
  * Body collision in the dug underground cells. Shared by the server physics
  * and the client prediction, so both agree on floors, walls and ceilings.
  *
- * The ground stays the smooth surface of shared/terrain.ts. A dug cell is an
- * empty box below it. A body is a point in the tile grid with a height that
- * fits under the ceiling: inside a one-cell tunnel the body ducks to one cell
- * (CELL_H). Earth without support never moves: only the dug mask says what is
- * empty.
+ * The ground stays the smooth surface of shared/terrain.ts. A dug cave cell is
+ * an empty box below it, two layers high (2.24), so the 1.8 body stands
+ * upright inside. Earth without support never moves: only the dug mask says
+ * what is empty.
  */
 import {
-  CELL_H,
   GRAVITY,
   LAYER_COUNT,
   PLAYER_HEIGHT,
@@ -150,15 +148,31 @@ export function solidInBand(world: BodyWorld, x: number, y: number, y0: number, 
   return false;
 }
 
-/** True when a body under a low ceiling cannot rise by one cell to jump. */
+/**
+ * Top of the dug cell stack around the feet at `alt`: a two-layer cave cell
+ * ends at its higher layer. It lets a body step out of a tunnel mouth onto
+ * ground that is not above the top of its cell.
+ */
+export function dugTopAt(world: BodyWorld, x: number, y: number, alt: number): number {
+  const tx = Math.floor(x);
+  const ty = Math.floor(y);
+  const mask = maskAt(world, tx, ty);
+  let k = layerOfY(alt + 1e-6);
+  if (k < 0 || k >= LAYER_COUNT) return layerTopY(Math.max(0, Math.min(LAYER_COUNT - 1, k)));
+  if (!layerDug(mask, k)) return layerTopY(k);
+  while (k + 1 < LAYER_COUNT && layerDug(mask, k + 1)) k++;
+  return layerTopY(k);
+}
+
+/** True when there is room above the head to start a jump. */
 export function canRise(world: BodyWorld, x: number, y: number, alt: number): boolean {
   const ceil = ceilingAt(world, x, y, alt);
-  return ceil === Infinity || ceil - alt > CELL_H + 0.01;
+  return ceil === Infinity || ceil - alt > PLAYER_HEIGHT + 0.01;
 }
 
 /**
  * One step of the body in the air: gravity pulls it down, and a low cave
- * ceiling stops the head (the body keeps at least one cell).
+ * ceiling stops the head so the body stays under it.
  */
 export function airStep(
   world: BodyWorld,
@@ -172,8 +186,8 @@ export function airStep(
   let next = alt + nv * dt;
   if (nv > 0) {
     const ceil = ceilingAt(world, x, y, alt);
-    if (ceil !== Infinity && next > ceil - CELL_H) {
-      next = Math.max(alt, ceil - CELL_H);
+    if (ceil !== Infinity && next > ceil - PLAYER_HEIGHT) {
+      next = Math.max(alt, ceil - PLAYER_HEIGHT);
       nv = 0;
     }
   }
