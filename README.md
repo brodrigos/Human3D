@@ -72,9 +72,28 @@ PORT=8080 npm start
 
 Open `http://localhost:8080`. In production, put a reverse proxy (Caddy, Nginx) in front and forward the `/ws` path too, with WebSocket support. Without it the game opens but does not connect.
 
-### Host on Render
+### Self-hosted (free)
 
-`render.yaml` defines a Starter web service with a 1 GB persistent disk. In Render, choose **New → Blueprint**, select this repository and apply it. The disk is mounted at `/var/data`, and room saves go to `/var/data/rooms`. Keep one instance only. Render gives an HTTPS URL and handles WebSocket (`wss://`) on the same port. Open that URL in Safari on the iPhone. The game has no login, so use an unguessable room name.
+Build and start the production server on your computer:
+
+```bash
+npm ci
+npm run build
+npm start
+```
+
+The server listens on port 3001 on all interfaces (`PORT` changes it).
+
+- **Same Wi-Fi**: open `http://YOUR-COMPUTER-IP:3001` in Safari on the iPhone. The computer and the iPhone must be on the same network.
+- **Outside your home (Cloudflare Tunnel)**: install `cloudflared` and run `cloudflared tunnel --url http://localhost:3001`. Open the `https://...trycloudflare.com` address it prints on the iPhone. The tunnel forwards HTTP and WebSocket, needs no account, and prints a new address each time it starts. Keep the computer on while playing.
+
+Room saves go to `data/rooms/<room>.json` in the project folder, or to `DATA_DIR/rooms/<room>.json` when `DATA_DIR` is set.
+
+### Render free preview
+
+`render.yaml` defines a free web service with no persistent disk. In Render, choose **New → Blueprint**, select this repository and apply it. Every push to `main` redeploys the service automatically. Render gives an HTTPS URL (`https://human3d-brodrigos.onrender.com`) and handles WebSocket (`wss://`) on the same port. Open that URL in Safari on the iPhone.
+
+The free service sleeps after 15 minutes without traffic, so the next visit can take about a minute. Without a disk, the world and its saves reset on each restart or deploy. For a world that persists, use the self-hosted setup above. The game has no login, so use an unguessable room name.
 
 The server has a health check at `GET /health`, which answers `{"ok":true,"rooms":[...]}`.
 
