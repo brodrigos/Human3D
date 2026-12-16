@@ -668,6 +668,7 @@ export class Renderer3D {
     this.hasSticksModel = !!models.sticks;
     this.hasClayModel = !!models.clay;
     if (models.pine) this.deco.pineTree = models.pine;
+    if (models.pine2) this.deco.pine2Tree = models.pine2;
     if (models.birch) this.deco.birchTree = models.birch;
     if (models.palm) this.deco.palmTree = models.palm;
     if (models.stump) this.deco.stump = models.stump;
@@ -684,6 +685,7 @@ export class Renderer3D {
     const oldAll = [...this.deco.all];
     const all: (Mesh | undefined)[] = [
       this.deco.pineTree,
+      this.deco.pine2Tree,
       this.deco.birchTree,
       this.deco.palmTree,
       this.deco.trunk,
@@ -720,6 +722,7 @@ export class Renderer3D {
 
     const loaded = [
       models.pine,
+      models.pine2,
       models.birch,
       models.palm,
       models.stump,
@@ -2133,9 +2136,13 @@ export class Renderer3D {
         case 'tree': {
           const species = this.treeSpecies(node, r);
           const parts: FallPart[] = [];
+          // Two pine models share the species, picked per tree for variety.
+          const pineA = this.deco.pineTree ?? this.deco.pine2Tree;
+          const pineB = this.deco.pine2Tree ?? this.deco.pineTree;
+          const pine = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 7) < 0.5 ? pineA : pineB;
           const tree =
             species === 'pine'
-              ? this.deco.pineTree
+              ? pine
               : species === 'birch'
                 ? this.deco.birchTree
                 : this.deco.palmTree;

@@ -191,6 +191,7 @@ export interface DecoAssets {
   coconut: Mesh;
   /** Single-mesh models loaded from 3D Valley, when available. */
   pineTree?: Mesh;
+  pine2Tree?: Mesh;
   birchTree?: Mesh;
   palmTree?: Mesh;
   stone: Mesh;
