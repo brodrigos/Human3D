@@ -10,6 +10,7 @@
  */
 import {
   CELL_H,
+  GRAVITY,
   LAYER_COUNT,
   PLAYER_HEIGHT,
   WATER_FLOAT_Y,
@@ -130,16 +131,21 @@ export function solidInBand(world: BodyWorld, x: number, y: number, y0: number, 
   if (y0 >= top - 1e-4) return false;
   const hi = Math.min(y1, top);
   if (hi <= y0 + 1e-6) return false;
+  // Below the lowest layer and above the highest one the earth is solid.
   if (y0 < layerBottomY(0) - 1e-6) return true;
-  if (hi > layerTopY(LAYER_COUNT - 1) + 1e-6) return true;
+  const topLayer = layerTopY(LAYER_COUNT - 1);
+  if (top > topLayer + 0.02 && hi > topLayer + 1e-6) return true;
   const mask = maskAt(world, tx, ty);
   const k0 = Math.max(0, layerOfY(y0) - 1);
   const k1 = Math.min(LAYER_COUNT - 1, layerOfY(hi) + 1);
   for (let k = k0; k <= k1; k++) {
     if (layerDug(mask, k)) continue;
+    // Same earth rule as the ceiling: a layer needs its bottom 2 cm below
+    // the surface to hold earth.
     const b = layerBottomY(k);
+    if (b >= top - 0.02) continue;
     const t = Math.min(layerTopY(k), top);
-    if (t > b + 1e-6 && b < hi - 1e-6 && t > y0 + 1e-6) return true;
+    if (b < hi - 1e-6 && t > y0 + 1e-6) return true;
   }
   return false;
 }
@@ -148,4 +154,28 @@ export function solidInBand(world: BodyWorld, x: number, y: number, y0: number, 
 export function canRise(world: BodyWorld, x: number, y: number, alt: number): boolean {
   const ceil = ceilingAt(world, x, y, alt);
   return ceil === Infinity || ceil - alt > CELL_H + 0.01;
+}
+
+/**
+ * One step of the body in the air: gravity pulls it down, and a low cave
+ * ceiling stops the head (the body keeps at least one cell).
+ */
+export function airStep(
+  world: BodyWorld,
+  x: number,
+  y: number,
+  alt: number,
+  vz: number,
+  dt: number,
+): { alt: number; vz: number } {
+  let nv = vz - GRAVITY * dt;
+  let next = alt + nv * dt;
+  if (nv > 0) {
+    const ceil = ceilingAt(world, x, y, alt);
+    if (ceil !== Infinity && next > ceil - CELL_H) {
+      next = Math.max(alt, ceil - CELL_H);
+      nv = 0;
+    }
+  }
+  return { alt: next, vz: nv };
 }

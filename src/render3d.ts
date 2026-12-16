@@ -32,9 +32,7 @@ import {
 } from '@babylonjs/core';
 import {
   BOAT_Y,
-  CELL_H,
   DIG_STEP,
-  GRAVITY,
   H_SCALE,
   JUMP_SPEED,
   LAYER_COUNT,
@@ -45,7 +43,7 @@ import {
   layerOfY,
   layerTopY,
 } from '../shared/constants.ts';
-import { canRise, ceilingAt, floorAt } from '../shared/cavephys.ts';
+import { airStep, canRise, ceilingAt, floorAt } from '../shared/cavephys.ts';
 import {
   buildCaveGeometry,
   clipTriOutsideBoxes,
@@ -878,6 +876,11 @@ export class Renderer3D {
     this.localVz = JUMP_SPEED;
     this.localAir = true;
     return true;
+  }
+
+  /** Support under the feet: the boat deck, or the terrain, cave floor or water. */
+  private floorY(x: number, y: number, alt: number, boat: boolean): number {
+    return boat ? BOAT_Y : floorAt(this.state, x, y, alt);
   }
 
   /** One rule for the model and the hover label. */
@@ -1808,19 +1811,10 @@ export class Renderer3D {
       if (p.id === this.state.youId) {
         // The local body jumps and falls at once, without waiting for a packet.
         if (this.localAir) {
-          const prev = this.localAlt;
-          this.localVz -= GRAVITY * dt;
-          let next = prev + this.localVz * dt;
-          if (this.localVz > 0) {
-            // A low cave ceiling stops the head, as on the server.
-            const ceil = ceilingAt(this.state, rec.pos.x, rec.pos.z, prev);
-            if (ceil !== Infinity && next > ceil - CELL_H) {
-              next = Math.max(prev, ceil - CELL_H);
-              this.localVz = 0;
-            }
-          }
-          this.localAlt = next;
-          const surface = p.boat ? BOAT_Y : floorAt(this.state, rec.pos.x, rec.pos.z, this.localAlt);
+          const air = airStep(this.state, rec.pos.x, rec.pos.z, this.localAlt, this.localVz, dt);
+          this.localAlt = air.alt;
+          this.localVz = air.vz;
+          const surface = this.floorY(rec.pos.x, rec.pos.z, this.localAlt, p.boat);
           if (this.localAlt <= surface) {
             this.localAlt = surface;
             if (bufferedJump(this.jumpAt, now) && canRise(this.state, rec.pos.x, rec.pos.z, surface)) {
@@ -1863,7 +1857,7 @@ export class Renderer3D {
       if (rec.avatar.animated) {
         // The clips animate the body: idle, walk and run. In the air the body
         // holds the pose it had when it left the ground.
-        const surface = p.boat ? BOAT_Y : floorAt(this.state, rec.pos.x, rec.pos.z, rec.pos.y);
+        const surface = this.floorY(rec.pos.x, rec.pos.z, rec.pos.y, p.boat);
         const inAir = p.id === this.state.youId ? this.localAir : p.alt > surface + 0.25;
         rec.avatar.setMotion(p.boat ? 'idle' : inAir ? 'air' : p.moving ? (p.running ? 'run' : 'walk') : 'idle');
       } else if (rec.avatar.legL && rec.avatar.legR && rec.avatar.armL && rec.avatar.armR) {
@@ -2125,7 +2119,7 @@ export class Renderer3D {
     const local = you ? this.avatars.get(you.id) : undefined;
     const px = local ? local.pos.x : you?.x ?? 0;
     const pz = local ? local.pos.z : you?.y ?? 0;
-    const baseY = local ? local.pos.y : you ? (you.boat ? BOAT_Y : floorAt(this.state, you.x, you.y, you.alt)) : 0;
+    const baseY = local ? local.pos.y : you ? this.floorY(you.x, you.y, you.alt, you.boat) : 0;
 
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);

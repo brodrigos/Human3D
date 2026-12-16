@@ -16,7 +16,6 @@ import {
 import {
   BOAT_Y,
   BUILD_RANGE,
-  CELL_H,
   CELL_REACH,
   cleanDug,
   DIG_RANGE,
@@ -27,7 +26,6 @@ import {
   layerOfY,
   layerTopY,
   GATHER_RANGE,
-  GRAVITY,
   GROW_BAND,
   GROW_MARGIN,
   MAP_H,
@@ -44,7 +42,6 @@ import {
   SEA_LEVEL,
   STEP_UP,
   TICK_MS,
-  WATER_FLOAT_Y,
 } from '../shared/constants.ts';
 import {
   TILE_FOREST,
@@ -65,9 +62,9 @@ import {
   type WorldMsg,
 } from '../shared/types.ts';
 import {
+  airStep,
   bodyHeight,
   canRise,
-  ceilingAt,
   floorAt,
   solidInBand,
   terrainTop,
@@ -453,21 +450,13 @@ export class Room {
   }
 
   /**
-   * Height of the surface under a point, in world units. A soil block has a
-   * flat top at its block height; water floats the body near the surface.
+   * Ground height under a point at rest: a soil block top, a dug cave floor or
+   * the water float, with the same rules as the body floor.
    */
   private playerSurface(x: number, y: number, boat: boolean): number {
     if (boat) return BOAT_Y;
-    const w = this.world.w;
-    const h = this.world.h;
-    const tx = Math.floor(x);
-    const ty = Math.floor(y);
-    if (tx < 0 || ty < 0 || tx >= w || ty >= h) return 0;
-    const i = ty * w + tx;
-    const top =
-      this.cuts[i] < 0 ? elevationY(this.world.heights[i]) : groundY(this.world.heights, w, h, x, y);
-    if (this.world.tiles[i] === TILE_WATER) return Math.max(top, WATER_FLOAT_Y);
-    return top;
+    const body = this.body();
+    return floorAt(body, x, y, terrainTop(body, x, y));
   }
 
   /** Free passage for walking or boating. */
@@ -1644,17 +1633,9 @@ export class Room {
       this.stand(p, floor, now);
       return;
     }
-    p.vz -= GRAVITY * dt;
-    let next = p.alt + p.vz * dt;
-    if (p.vz > 0) {
-      // A low cave ceiling stops the head: the body keeps at least one cell.
-      const ceil = ceilingAt(body, p.x, p.y, p.alt);
-      if (ceil !== Infinity && next > ceil - CELL_H) {
-        next = Math.max(p.alt, ceil - CELL_H);
-        p.vz = 0;
-      }
-    }
-    p.alt = next;
+    const air = airStep(body, p.x, p.y, p.alt, p.vz, dt);
+    p.alt = air.alt;
+    p.vz = air.vz;
     if (p.alt <= floor) this.stand(p, floor, now);
   }
 
@@ -1703,8 +1684,7 @@ export class Room {
       return !(topSolid(body, nx, ny) === top && top <= layerTopY(k) + 0.02);
     }
     const h = bodyHeight(body, nx, ny, p.alt);
-    if (h <= 0.01) return true;
-    return solidInBand(body, nx, ny, p.alt, p.alt + h);
+    return h <= 0.01 || solidInBand(body, nx, ny, p.alt, p.alt + h);
   }
 
   /** Slope (height per tile) in the step direction: >0 uphill, <0 downhill. */
