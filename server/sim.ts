@@ -31,6 +31,7 @@ import {
   layerOfY,
   layerTopY,
   GATHER_RANGE,
+  GRAVITY,
   GROW_BAND,
   GROW_MARGIN,
   MAP_H,
@@ -63,6 +64,7 @@ import {
   type PlayerInfo,
   type TerrainEdit,
   type TickMsg,
+  type WaterEdit,
   type WelcomeMsg,
   type WorldMsg,
 } from '../shared/types.ts';
@@ -80,6 +82,7 @@ import {
 import { bufferedJump, jumpCase } from '../shared/jump.ts';
 import { elevationY, groundY } from '../shared/terrain.ts';
 import { generateWorld, type World } from '../shared/worldgen.ts';
+import { WaterSim } from './watersim.ts';
 
 interface SNode {
   id: number;
@@ -178,6 +181,8 @@ interface SaveFile {
   dug?: [number, number][];
   /** Buried veins already found (indices), so they do not appear again. */
   veins?: number[];
+  /** Cave water cells: [cell key, amount 0..1]. */
+  water?: WaterEdit[];
   /** Trees planted from saplings: they grow again when the room loads. */
   planted?: { id: number; x: number; y: number }[];
   nodes: { id: number; gone: boolean; regrowAt: number }[];
@@ -239,6 +244,8 @@ export class Room {
   private baseHeights: number[] = [];
   /** Hidden veins by tile index. */
   private buried = new Map<number, { type: string; depth: number; taken: boolean }>();
+  /** Cave water: basins, levels and inflow streams. */
+  private waterSim!: WaterSim;
   /** Ground tiles that changed since the last tick. */
   private dirtyTerrain = new Set<number>();
   /** The map grew this tick: the client must rebuild the ground. */
@@ -320,6 +327,8 @@ export class Room {
       this.nextChatId = this.chat.length + 1;
       this.savedPlayers = saved.players ?? {};
     }
+    this.waterSim = new WaterSim(this);
+    this.waterSim.load(saved?.water);
     this.buildWalk();
   }
 
@@ -400,6 +409,7 @@ export class Room {
       cuts,
       dug,
       veins,
+      water: this.waterSim.serialize(),
       planted,
       nodes: [...this.nodes.values()].map((n) => ({ id: n.id, gone: n.gone, regrowAt: n.regrowAt })),
       structures: [...this.structures.values()],
@@ -623,6 +633,8 @@ export class Room {
       heights: this.world.heights,
       cuts: this.cuts,
       dug: this.dug,
+      water: this.waterSim.welcome(),
+      flows: this.waterSim.flows.map((f) => ({ ...f })),
       nodes: [...this.nodes.values()].map((n) => ({ ...n })),
       structures: [...this.structures.values()].map((s) => ({ ...s })),
       players: [...this.players.values()].map((q) => this.playerInfo(q)),
@@ -779,8 +791,14 @@ export class Room {
     const surface = floorAt(body, p.x, p.y, p.alt);
     if (jumpCase(p.alt, p.vz, surface, p.groundAt, now) === 'hold') return false;
     if (!canRise(body, p.x, p.y, p.alt)) return false;
-    p.vz = JUMP_SPEED;
+    p.vz = this.jumpSpeed(p);
     return true;
+  }
+
+  /** Jump speed, reduced when the feet are in cave water. */
+  private jumpSpeed(p: SP): number {
+    const sub = this.waterSim.submersion(p.x, p.y, p.alt);
+    return JUMP_SPEED * (sub > 0.7 ? 0.5 : sub > 0.15 ? 0.78 : 1);
   }
 
   /** Gets in or out of the boat. The boat stays in the inventory: it is not lost in the water. */
@@ -1249,6 +1267,17 @@ export class Room {
     if (vein) this.takeVein(p, vein);
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
+    this.waterSim.rebuildAll();
+    if (
+      this.waterSim.flows.some(
+        (f) =>
+          f.kind === 'vein' &&
+          Math.abs(f.x - (x + 0.5)) <= 1.1 &&
+          Math.abs(f.z - (y + 0.5)) <= 1.1,
+      )
+    ) {
+      this.toast(p, 'Water vein! Water is pouring into the cave.', 'info');
+    }
   }
 
   /** Fills one dug cave cell back with earth: 2 soil were paid at the start. */
@@ -1260,6 +1289,7 @@ export class Room {
     this.dug[i] = cleanDug(this.dug[i] & ~bits);
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
+    this.waterSim.rebuildAll();
     this.toast(p, 'Cell filled.', 'good');
   }
 
@@ -1278,6 +1308,7 @@ export class Room {
       this.toast(p, '+1 Soil', 'good');
       this.dirtyTerrain.add(i);
       this.refreshWalk(x, y);
+      this.waterSim.rebuildAll();
       return;
     }
     const tile = this.world.tiles[i];
@@ -1307,6 +1338,7 @@ export class Room {
     }
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
+    this.waterSim.rebuildAll();
   }
 
   /** Nearest hidden vein (up to 2 tiles away) and its depth. */
@@ -1337,6 +1369,7 @@ export class Room {
     this.settleTile(i, next);
     this.dirtyTerrain.add(i);
     this.refreshWalk(x, y);
+    this.waterSim.rebuildAll();
     this.toast(
       p,
       next === 0 ? 'Ground filled.' : next < 0 ? 'Soil block placed.' : 'One more layer of soil.',
@@ -1564,6 +1597,7 @@ export class Room {
       this.settleTile(i, cuts[i]);
       if (buried.get(i)?.taken) this.world.tiles[i] = TILE_ROCK;
     }
+    this.waterSim.grow(ow, addL, addT, nw);
     // Old entities move with the grid...
     for (const n of this.nodes.values()) {
       n.x += addL;
@@ -1600,6 +1634,7 @@ export class Room {
       this.tickVertical(p, dt, now);
     }
     this.maybeGrow();
+    this.waterSim.tick(dt);
     for (const n of this.nodes.values()) {
       if (n.gone && n.regrowAt > 0 && now >= n.regrowAt) {
         n.gone = false;
@@ -1708,7 +1743,9 @@ export class Room {
       this.stand(p, floor, now);
       return;
     }
-    const air = airStep(body, p.x, p.y, p.alt, p.vz, dt);
+    const sub = this.waterSim.submersion(p.x, p.y, p.alt);
+    const air = airStep(body, p.x, p.y, p.alt, p.vz, dt, GRAVITY * (sub > 0.15 ? 0.85 : 1));
+    if (sub > 0.15 && air.vz < -2.4) air.vz = -2.4;
     p.alt = air.alt;
     p.vz = air.vz;
     if (p.alt <= floor) this.stand(p, floor, now);
@@ -1726,7 +1763,7 @@ export class Room {
       return;
     }
     p.jumpAt = 0;
-    p.vz = JUMP_SPEED;
+    p.vz = this.jumpSpeed(p);
   }
 
   /** A soil block is solid: a body only enters it from above. */
@@ -1785,7 +1822,9 @@ export class Room {
     const rise = this.slopeAt(p.x, p.y, p.dx, p.dy);
     const pace = Math.max(0.72, Math.min(1.12, 1 - rise * 4.5));
     const speed = PLAYER_SPEED * (run ? PLAYER_RUN_SPEED : 1);
-    const dist = speed * dt * pace;
+    const sub = p.boat ? 0 : this.waterSim.submersion(p.x, p.y, p.alt);
+    const waterPace = sub > 0.9 ? 0.58 : sub > 0.15 ? 0.8 : 1;
+    const dist = speed * dt * pace * waterPace;
     const vx = p.dx * dist;
     const vy = p.dy * dist;
     // A soil block taller than the feet blocks the step: jump to get on top.
@@ -1886,6 +1925,10 @@ export class Room {
       }));
       base.terrain = terrain;
     }
+    const water = this.waterSim.takeDirty();
+    if (water) base.water = water;
+    const flows = this.waterSim.takeFlows();
+    if (flows) base.flows = flows;
     if (structs.length) base.structures = structs.map((s) => ({ ...s }));
     if (goneStructs.length) base.removed = goneStructs;
     if (this.dirtyMeta) {

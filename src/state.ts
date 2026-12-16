@@ -5,6 +5,7 @@ import type {
   PlayerInfo,
   StructureInfo,
   TickMsg,
+  WaterFlowInfo,
   WelcomeMsg,
   WorldMsg,
 } from '../shared/types.ts';
@@ -37,6 +38,12 @@ export class ClientState {
   cuts: number[] = [];
   /** Dug underground layers per tile: one bit per layer (see constants.ts). */
   dug: number[] = [];
+  /** Flooded cave layer cells: key (tile * LAYER_COUNT + layer) -> amount 0..1. */
+  water = new Map<number, number>();
+  /** Active water inflows, by id. */
+  flows = new Map<number, WaterFlowInfo>();
+  /** Goes up when cave water changes: the render rebuilds the cave water mesh. */
+  waterVer = 0;
   /** Goes up when the ground changes: the render rebuilds shadow, colors and mesh. */
   terrainVer = 0;
   nodes = new Map<number, NodeInfo>();
@@ -67,6 +74,9 @@ export class ClientState {
     this.heights = m.heights;
     this.cuts = m.cuts ?? new Array<number>(m.w * m.h).fill(0);
     this.dug = (m.dug ?? new Array<number>(m.w * m.h).fill(0)).map((v) => cleanDug(v));
+    this.water = new Map((m.water ?? []).map(([key, a]) => [key, a]));
+    this.flows = new Map((m.flows ?? []).map((f) => [f.id, f]));
+    this.waterVer++;
     this.terrainVer++;
     this.nodes = new Map(m.nodes.map((n) => [n.id, n]));
     this.structures = new Map(m.structures.map((s) => [s.id, s]));
@@ -104,6 +114,14 @@ export class ClientState {
       }
       this.terrainVer++;
     }
+    if (m.water?.length) {
+      for (const [key, a] of m.water) {
+        if (a > 0.0005) this.water.set(key, a);
+        else this.water.delete(key);
+      }
+      this.waterVer++;
+    }
+    if (m.flows) this.flows = new Map(m.flows.map((f) => [f.id, f]));
     if (m.structures) for (const s of m.structures) this.structures.set(s.id, s);
     if (m.removed) for (const id of m.removed) this.structures.delete(id);
     if (m.inv) this.inv = m.inv;
@@ -150,6 +168,10 @@ export class ClientState {
     this.heights = heights;
     this.cuts = cuts;
     this.dug = dug;
+    // The server sends the full wet-cell list in the same tick as the grown map.
+    this.water = new Map();
+    this.flows = new Map();
+    this.waterVer++;
     // Resources: keep what was already gathered and add the new band.
     const nodes = new Map<number, NodeInfo>();
     for (const n of gen.nodes) nodes.set(n.id, { id: n.id, type: n.type, x: n.x, y: n.y, gone: false, regrowAt: 0 });

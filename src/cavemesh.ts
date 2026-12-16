@@ -268,7 +268,7 @@ function quad(
  * the tile fan. The polygon is clipped inside each of the four fan triangles
  * (their xz footprint and their plane), so the cut follows the slope.
  */
-function clipByTerrain(poly: Poly, fan: TileFan, tx: number, ty: number): Poly[] {
+export function clipByTerrain(poly: Poly, fan: TileFan, tx: number, ty: number): Poly[] {
   const yc = (fan.y00 + fan.y10 + fan.y11 + fan.y01) / 4;
   const P: P3[] = [
     [tx + 0.5, yc, ty + 0.5],

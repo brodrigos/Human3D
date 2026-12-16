@@ -35,6 +35,21 @@ export interface ActInfo {
   layer?: number;
 }
 
+/** Water in one cave layer cell: [tile index * LAYER_COUNT + layer, amount 0..1]. */
+export type WaterEdit = [number, number];
+
+/** Where water pours into a cave: point and flow direction, in world units. */
+export interface WaterFlowInfo {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  kind: 'top' | 'side' | 'vein';
+}
+
 /** A ground tile that changed (pit, fill or exposed vein). */
 export interface TerrainEdit {
   i: number;
@@ -118,6 +133,10 @@ export interface WelcomeMsg {
   cuts: number[];
   /** Dug underground layers per tile: one bit per layer (see constants.ts). */
   dug: number[];
+  /** Flooded cave cells: [cell key, water amount 0..1]. */
+  water?: WaterEdit[];
+  /** Active water inflows (sea above/beside, water veins, spreading water). */
+  flows?: WaterFlowInfo[];
   nodes: NodeInfo[];
   structures: StructureInfo[];
   players: PlayerInfo[];
@@ -137,6 +156,10 @@ export interface TickMsg {
   nodes?: NodeInfo[];
   /** Ground tiles changed by digging or filling. */
   terrain?: TerrainEdit[];
+  /** Cave cells whose water amount changed. Omitted when water is unchanged. */
+  water?: WaterEdit[];
+  /** Full active inflow list; sent when an inflow starts or stops. */
+  flows?: WaterFlowInfo[];
   structures?: StructureInfo[];
   removed?: number[];
   inv?: Inventory;

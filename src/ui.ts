@@ -584,7 +584,7 @@ export class UI {
       h(
         'div',
         'row-note',
-        'Cutting a tree gives wood and 3 saplings. It does not grow back: plant a sapling to grow another. Stone and ore do not come back either. Digging lowers the ground. Filling raises it: a hole goes back up, and open ground gets a soil block.',
+        'Cutting a tree gives wood and 3 saplings. It does not grow back: plant a sapling to grow another. Stone and ore do not come back either. Digging lowers the ground. Filling raises it: a hole goes back up, and open ground gets a soil block. Cave water floods in from the sea or a hidden vein and slows walking and jumping when it is deep.',
       ),
     );
     const terrain = h('div', 'btn-grid');

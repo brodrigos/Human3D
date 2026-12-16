@@ -181,8 +181,9 @@ export function airStep(
   alt: number,
   vz: number,
   dt: number,
+  gravity = GRAVITY,
 ): { alt: number; vz: number } {
-  let nv = vz - GRAVITY * dt;
+  let nv = vz - gravity * dt;
   let next = alt + nv * dt;
   if (nv > 0) {
     const ceil = ceilingAt(world, x, y, alt);

@@ -55,7 +55,7 @@ export function smoothstep(a: number, b: number, v: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function hash2(seed: number, x: number, y: number, salt = 0): number {
+export function hash2(seed: number, x: number, y: number, salt = 0): number {
   let h =
     (seed ^
       Math.imul(x | 0, 374761393) ^
@@ -82,7 +82,7 @@ function valueNoise(seed: number, x: number, y: number): number {
   return a + (b - a) * sy;
 }
 
-function fbm(seed: number, x: number, y: number, octaves = 4): number {
+export function fbm(seed: number, x: number, y: number, octaves = 4): number {
   let v = 0;
   let amp = 0.5;
   let freq = 1;

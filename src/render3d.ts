@@ -32,6 +32,7 @@ import {
 } from '@babylonjs/core';
 import {
   BOAT_Y,
+  CELL_H,
   DIG_STEP,
   H_SCALE,
   JUMP_SPEED,
@@ -46,12 +47,18 @@ import {
 import { airStep, canRise, ceilingAt, floorAt } from '../shared/cavephys.ts';
 import {
   buildCaveGeometry,
+  clipByTerrain,
   clipTriOutsideBoxes,
   makeVertex,
   type Box,
   type Poly,
   type TileFan,
 } from './cavemesh.ts';
+import {
+  isSeaCell,
+  tileGroundTop,
+  waterCellKey,
+} from '../shared/water.ts';
 import { GROUND_TOL, bufferedJump } from '../shared/jump.ts';
 import { cornerY, elevationY, groundY } from '../shared/terrain.ts';
 import {
@@ -64,6 +71,7 @@ import {
   TILE_SNOW,
   TILE_WATER,
   type NodeInfo,
+  type WaterFlowInfo,
 } from '../shared/types.ts';
 import { dayHour } from './daylight.ts';
 import type { ClientState } from './state.ts';
@@ -189,7 +197,12 @@ float vnoise(vec2 p) {
 void main() {
   vec2 uv = vWorld.xz / uMapSize;
   float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
-  float raw = texture2D(uDepth, clamp(uv, 0.0, 1.0)).r;
+  vec4 texel = texture2D(uDepth, clamp(uv, 0.0, 1.0));
+  float raw = texel.r;
+  // The ocean plane only exists over sea tiles: dry land and dry caves keep
+  // their own air, while flooded caves draw their own water mesh.
+  float surfaceMask = mix(1.0, texel.a, inside);
+  if (surfaceMask < 0.45) discard;
   float depth = mix(1.0, raw, inside);
   depth = smoothstep(0.03, 0.82, depth);
 
@@ -232,6 +245,89 @@ void main() {
 
   float alpha = mix(0.58, 0.97, depth) + foam * 0.12;
   gl_FragColor = vec4(col, clamp(alpha, 0.5, 0.99));
+}
+`;
+
+const CAVE_WATER_VERTEX = `
+precision highp float;
+attribute vec3 position;
+attribute vec3 normal;
+uniform mat4 world;
+uniform mat4 viewProjection;
+varying vec3 vWorld;
+varying vec3 vNormal;
+void main() {
+  vec4 wp = world * vec4(position, 1.0);
+  vWorld = wp.xyz;
+  vNormal = normalize((world * vec4(normal, 0.0)).xyz);
+  gl_Position = viewProjection * wp;
+}
+`;
+
+const CAVE_WATER_FRAGMENT = `
+precision highp float;
+varying vec3 vWorld;
+varying vec3 vNormal;
+uniform vec3 uCamPos;
+uniform float uTime;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform float uSunUp;
+uniform vec3 uHorizon;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform vec3 uTorchPos;
+uniform float uTorchPower;
+
+void main() {
+  vec3 N = normalize(vNormal);
+  float top = smoothstep(0.35, 0.85, abs(N.y));
+  vec2 p = vWorld.xz;
+  float t = uTime;
+  vec3 ripple = vec3(
+    cos(p.x * 4.6 + p.y * 2.1 + t * 2.4) * 0.2 + cos(p.x * 8.3 - p.y * 5.1 - t * 3.1) * 0.08,
+    0.0,
+    cos(p.y * 5.2 - p.x * 1.9 + t * 2.0) * 0.2 + cos(p.y * 8.7 + p.x * 4.3 + t * 3.6) * 0.08
+  );
+  N = normalize(N + ripple * top);
+  vec3 toCam = uCamPos - vWorld;
+  vec3 V = toCam / max(length(toCam), 1e-4);
+  float fres = pow(1.0 - clamp(dot(V, N), 0.0, 1.0), 2.2);
+  vec3 deep = vec3(0.025, 0.14, 0.21);
+  vec3 shallow = vec3(0.16, 0.52, 0.57);
+  float waveA = sin(p.x * 6.4 + p.y * 2.6 + t * 2.3 + sin(p.y * 3.4 - t * 1.4) * 1.1);
+  float waveB = sin(p.y * 5.8 - p.x * 2.4 - t * 1.9 + sin(p.x * 4.1 + t * 1.1) * 1.0);
+  float waveC = sin((p.x + p.y) * 7.0 + t * 1.3 + sin(p.y * 2.2 + p.x * 1.7) * 0.8);
+  float pattern = clamp(0.5 + 0.27 * waveA + 0.21 * waveB + 0.12 * waveC, 0.0, 1.0);
+  float mixv = clamp(0.12 + 0.5 * pattern + 0.24 * top, 0.0, 1.0);
+  vec3 col = mix(deep, shallow, mixv);
+  float crest = smoothstep(0.58, 0.95, pattern);
+  col += vec3(0.4, 0.62, 0.64) * crest * top * 0.5;
+  col = mix(col, uHorizon * 0.55 + vec3(0.16, 0.3, 0.36), fres * 0.55);
+
+  vec3 L = normalize(uSunDir);
+  vec3 H = normalize(L + V);
+  float spec = pow(max(dot(N, H), 0.0), 90.0);
+  col += uSunColor * spec * 0.8 * uSunUp;
+
+  vec3 TL = uTorchPos - vWorld;
+  float td = max(length(TL), 1e-4);
+  float ta = clamp(1.0 - td / 9.0, 0.0, 1.0);
+  vec3 TN = TL / td;
+  vec3 THv = TN + V;
+  float tspec = 0.0;
+  if (dot(THv, THv) > 1e-6) tspec = pow(max(dot(N, normalize(THv)), 0.0), 60.0);
+  col += vec3(1.0, 0.66, 0.34) * ta * ta * uTorchPower * (0.14 + 0.5 * tspec) + vec3(0.9, 0.62, 0.32) * ta * ta * uTorchPower * 0.08;
+  col += vec3(1.0, 0.86, 0.58) * pow(pattern, 5.0) * ta * ta * uTorchPower * 0.35 * top;
+
+  float glint = pow(max(dot(reflect(-L, N), V), 0.0), 30.0);
+  col += vec3(0.75, 0.92, 0.95) * glint * 0.18 * uSunUp;
+
+  float dist = length(uCamPos - vWorld);
+  float fogF = 1.0 - exp(-pow(uFogDensity * dist, 2.0));
+  col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
+  float alpha = mix(0.5, 0.76, top) + fres * 0.16;
+  gl_FragColor = vec4(col, clamp(alpha, 0.4, 0.9));
 }
 `;
 
@@ -294,6 +390,11 @@ interface ChunkRecord {
   /** Interior faces of the dug cells in this chunk, or null with no dug cell. */
   cave: Mesh | null;
   sig: number;
+}
+
+interface FlowVisual {
+  stream: Mesh;
+  ps: ParticleSystem;
 }
 
 interface AvatarRecord {
@@ -376,6 +477,15 @@ export class Renderer3D {
   private waterSize = { w: 0, h: 0 };
   private depthTex: Texture | null = null;
   private lastDepthAt = 0;
+  /** Transparent water volume inside flooded cave cells. */
+  private caveWaterMat!: ShaderMaterial;
+  private caveWaterMesh: Mesh | null = null;
+  private lastCaveWaterVer = -1;
+  private lastCaveWaterWorld = '';
+  /** Streams and droplets at active water inflows. */
+  private flowMat!: StandardMaterial;
+  private flowVisuals = new Map<number, FlowVisual>();
+  private flowSig = '';
   private canvasW = 0;
   private canvasH = 0;
 
@@ -470,6 +580,7 @@ export class Renderer3D {
     this.setupSky();
     this.setupLights();
     this.setupWater();
+    this.setupCaveWater();
     this.setupAux();
 
     this.dust = this.createDustSystem();
@@ -707,6 +818,43 @@ export class Renderer3D {
     );
     this.waterMat.backFaceCulling = false;
     this.waterMat.forceDepthWrite = false;
+  }
+
+  private setupCaveWater(): void {
+    Effect.ShadersStore['humanCaveWaterVertexShader'] = CAVE_WATER_VERTEX;
+    Effect.ShadersStore['humanCaveWaterFragmentShader'] = CAVE_WATER_FRAGMENT;
+    this.caveWaterMat = new ShaderMaterial(
+      'cave-water-mat',
+      this.scene,
+      { vertex: 'humanCaveWater', fragment: 'humanCaveWater' },
+      {
+        attributes: ['position', 'normal'],
+        uniforms: [
+          'world',
+          'viewProjection',
+          'uTime',
+          'uCamPos',
+          'uSunDir',
+          'uSunColor',
+          'uSunUp',
+          'uHorizon',
+          'uFogColor',
+          'uFogDensity',
+          'uTorchPos',
+          'uTorchPower',
+        ],
+        needAlphaBlending: true,
+      },
+    );
+    this.caveWaterMat.backFaceCulling = false;
+    this.caveWaterMat.forceDepthWrite = false;
+
+    this.flowMat = new StandardMaterial('cave-flow', this.scene);
+    this.flowMat.diffuseColor = Color3.FromHexString('#8ed9ea');
+    this.flowMat.emissiveColor = Color3.FromHexString('#1f87a6').scale(0.8);
+    this.flowMat.specularColor = new Color3(0.55, 0.75, 0.85);
+    this.flowMat.alpha = 0.58;
+    this.flowMat.backFaceCulling = false;
   }
 
   private setupAux(): void {
@@ -1017,11 +1165,13 @@ export class Renderer3D {
     }
 
     this.ensureTerrain(now);
+    this.ensureCaveWater();
     // A cut tree must start its fall before the decoration rebuild removes it.
     this.updateFalls(now);
     this.ensureDecorations(now);
     this.updateCamera(dt);
     this.syncPlayers(dt, now);
+    this.syncWaterFlows();
     this.syncStructures(now);
     this.updateDaylight(now);
     this.updateHoverAndGhost();
@@ -1412,6 +1562,198 @@ export class Renderer3D {
     this.buildCoastTexture();
   }
 
+  /** Rebuilds the transparent water volume inside flooded cave cells. */
+  private ensureCaveWater(): void {
+    const worldKey = `${this.state.w}x${this.state.h}:${this.state.seed}:${this.state.ox},${this.state.oy}`;
+    if (this.state.waterVer === this.lastCaveWaterVer && worldKey === this.lastCaveWaterWorld) return;
+    this.lastCaveWaterVer = this.state.waterVer;
+    this.lastCaveWaterWorld = worldKey;
+    this.caveWaterMesh?.dispose();
+    this.caveWaterMesh = null;
+    const w = this.state.w;
+    const h = this.state.h;
+    if (!w || !h || !this.state.water.size) return;
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const indices: number[] = [];
+    const emitPoly = (poly: Poly): void => {
+      if (poly.length < 3) return;
+      const base = positions.length / 3;
+      for (const v of poly) {
+        positions.push(v.x, v.y, v.z);
+        normals.push(v.nx, v.ny, v.nz);
+      }
+      for (let q = 1; q + 1 < poly.length; q++) indices.push(base, base + q, base + q + 1);
+    };
+    const emitQuad = (
+      a: [number, number, number],
+      b: [number, number, number],
+      c: [number, number, number],
+      d: [number, number, number],
+      nx: number,
+      ny: number,
+      nz: number,
+    ): void => {
+      const base = positions.length / 3;
+      positions.push(...a, ...b, ...c, ...d);
+      for (let q = 0; q < 4; q++) normals.push(nx, ny, nz);
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    const sideOpen = (nx: number, ny: number, k: number): boolean => {
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) return false;
+      const ni = ny * w + nx;
+      if (isSeaCell(this.state, nx, ny, k)) return false;
+      if ((this.state.water.get(waterCellKey(ni, k)) ?? 0) > 0.002) return false;
+      if (layerDug(this.state.dug[ni] ?? 0, k)) return true;
+      return !(layerBottomY(k) < tileGroundTop(this.state, nx, ny) - 0.02);
+    };
+
+    for (const [key, amt] of this.state.water) {
+      if (!(amt > 0.002)) continue;
+      const i = Math.floor(key / LAYER_COUNT);
+      const k = key % LAYER_COUNT;
+      const tx = i % w;
+      const ty = Math.floor(i / w);
+      if (tx < 0 || ty < 0 || tx >= w || ty >= h || k < 0 || k >= LAYER_COUNT) continue;
+      if (!layerDug(this.state.dug[i] ?? 0, k)) continue;
+      if (isSeaCell(this.state, tx, ty, k)) continue;
+      if (
+        this.state.tiles[i] !== TILE_WATER &&
+        layerBottomY(k) >= tileGroundTop(this.state, tx, ty) - 0.02
+      ) {
+        continue;
+      }
+      const fan = this.tileFan(tx, ty);
+      if (!fan) continue;
+      const b = layerBottomY(k);
+      const yw = b + Math.min(1, amt) * CELL_H;
+      const above = k + 1 < LAYER_COUNT ? (this.state.water.get(waterCellKey(i, k + 1)) ?? 0) : 0;
+
+      // Top surface of this cell, cut by the terrain fan so it never leaves
+      // the cave at a slope mouth or under the sea floor.
+      if (above <= 0.02) {
+        const poly: Poly = [
+          makeVertex(tx, yw, ty + 1, 0, 1, 0, 1, 1, 1),
+          makeVertex(tx + 1, yw, ty + 1, 0, 1, 0, 1, 1, 1),
+          makeVertex(tx + 1, yw, ty, 0, 1, 0, 1, 1, 1),
+          makeVertex(tx, yw, ty, 0, 1, 0, 1, 1, 1),
+        ];
+        for (const piece of clipByTerrain(poly, fan, tx, ty)) emitPoly(piece);
+      }
+
+      // Vertical faces where the water meets dry open air (a tunnel mouth or
+      // a freshly dug neighbour tile). Against earth or sea water no face is
+      // needed: the wall hides it, or the water is continuous.
+      if (sideOpen(tx - 1, ty, k)) {
+        emitQuad([tx, b, ty], [tx, b, ty + 1], [tx, yw, ty + 1], [tx, yw, ty], -1, 0, 0);
+      }
+      if (sideOpen(tx + 1, ty, k)) {
+        emitQuad([tx + 1, b, ty + 1], [tx + 1, b, ty], [tx + 1, yw, ty], [tx + 1, yw, ty + 1], 1, 0, 0);
+      }
+      if (sideOpen(tx, ty - 1, k)) {
+        emitQuad([tx + 1, b, ty], [tx, b, ty], [tx, yw, ty], [tx + 1, yw, ty], 0, 0, -1);
+      }
+      if (sideOpen(tx, ty + 1, k)) {
+        emitQuad([tx, b, ty + 1], [tx + 1, b, ty + 1], [tx + 1, yw, ty + 1], [tx, yw, ty + 1], 0, 0, 1);
+      }
+    }
+
+    if (!indices.length) return;
+    const mesh = new Mesh('cave-water', this.scene);
+    const vd = new VertexData();
+    vd.positions = positions;
+    vd.normals = normals;
+    vd.indices = indices;
+    vd.applyToMesh(mesh, false);
+    mesh.material = this.caveWaterMat;
+    mesh.isPickable = false;
+    mesh.receiveShadows = false;
+    mesh.freezeWorldMatrix();
+    this.caveWaterMesh = mesh;
+  }
+
+  /** Creates and removes stream meshes and droplets for active inflows. */
+  private syncWaterFlows(): void {
+    const flows = [...this.state.flows.values()];
+    const sig = flows
+      .map(
+        (f) =>
+          `${f.id}:${f.x.toFixed(2)},${f.y.toFixed(2)},${f.z.toFixed(2)},${f.dx},${f.dy},${f.dz},${f.kind}`,
+      )
+      .join('|');
+    if (sig === this.flowSig) return;
+    this.flowSig = sig;
+    for (const v of this.flowVisuals.values()) {
+      v.ps.stop();
+      v.ps.dispose();
+      v.stream.dispose();
+    }
+    this.flowVisuals.clear();
+    for (const f of flows) this.createFlowVisual(f);
+  }
+
+  private createFlowVisual(f: WaterFlowInfo): void {
+    const origin = new Vector3(f.x, f.y, f.z);
+    const dir = new Vector3(f.dx, f.dy, f.dz);
+    if (dir.lengthSquared() < 1e-4) dir.set(0, -1, 0);
+    dir.normalize();
+    let len = 0.8;
+    if (f.dy < -0.5) {
+      // Falling stream: stop at the water surface in this tile when there is one.
+      const tx = Math.floor(f.x);
+      const ty = Math.floor(f.z);
+      let surf: number | null = null;
+      if (tx >= 0 && ty >= 0 && tx < this.state.w && ty < this.state.h) {
+        const i = ty * this.state.w + tx;
+        for (let k = 0; k < LAYER_COUNT; k++) {
+          const a = this.state.water.get(waterCellKey(i, k)) ?? 0;
+          if (a <= 0.02) continue;
+          const sy = layerBottomY(k) + Math.min(1, a) * CELL_H;
+          if (sy <= f.y + 0.12 && (surf === null || sy > surf)) surf = sy;
+        }
+      }
+      len = surf !== null ? Math.max(0.15, Math.min(2.8, f.y - surf + 0.04)) : 0.9;
+    } else if (Math.abs(f.dy) < 0.5) {
+      len = 0.7;
+    } else {
+      len = 0.6;
+    }
+    const end = origin.add(dir.scale(len));
+    if (Math.abs(f.dy) < 0.5) end.y = origin.y - Math.min(0.35, len * 0.55);
+    const radius = Math.min(0.062, Math.max(0.034, len * 0.046));
+    const stream = MeshBuilder.CreateTube(
+      `flow-stream-${f.id}`,
+      { path: [origin, end], radius, tessellation: 8, updatable: false },
+      this.scene,
+    );
+    stream.material = this.flowMat;
+    stream.isPickable = false;
+
+    const ps = new ParticleSystem(`flow-ps-${f.id}`, 160, this.scene);
+    ps.particleTexture = this.flameTex;
+    ps.emitter = origin;
+    ps.minEmitBox = new Vector3(-0.05, -0.05, -0.05);
+    ps.maxEmitBox = new Vector3(0.05, 0.05, 0.05);
+    ps.color1 = new Color4(0.8, 0.95, 1, 0.85);
+    ps.color2 = new Color4(0.55, 0.82, 0.94, 0.65);
+    ps.colorDead = new Color4(0.5, 0.8, 0.92, 0);
+    ps.minSize = 0.035;
+    ps.maxSize = 0.1;
+    ps.minLifeTime = 0.24;
+    ps.maxLifeTime = 0.55;
+    ps.emitRate = f.kind === 'vein' ? 55 : 85;
+    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    ps.gravity = new Vector3(0, f.dy < -0.5 ? -8.5 : -4.2, 0);
+    const spread = 0.12;
+    ps.direction1 = new Vector3(f.dx - spread, f.dy - 0.1, f.dz - spread);
+    ps.direction2 = new Vector3(f.dx + spread, f.dy + 0.05, f.dz + spread);
+    ps.minEmitPower = 0.4;
+    ps.maxEmitPower = 1.15;
+    ps.updateSpeed = 0.016;
+    ps.start();
+    this.flowVisuals.set(f.id, { stream, ps });
+  }
+
   private buildCoastTexture(): void {
     const w = this.state.w;
     const h = this.state.h;
@@ -1475,7 +1817,9 @@ export class Renderer3D {
       data[i * 4] = v;
       data[i * 4 + 1] = v;
       data[i * 4 + 2] = v;
-      data[i * 4 + 3] = 255;
+      // Alpha is the surface-water mask read by the ocean shader: it stops
+      // the ocean plane at the beach and keeps it out of dry land caves.
+      data[i * 4 + 3] = isWater ? 255 : 0;
     }
     this.depthTex?.dispose();
     const tex = RawTexture.CreateRGBATexture(
@@ -1489,7 +1833,7 @@ export class Renderer3D {
     );
     tex.wrapU = Texture.CLAMP_ADDRESSMODE;
     tex.wrapV = Texture.CLAMP_ADDRESSMODE;
-    tex.hasAlpha = false;
+    tex.hasAlpha = true;
     this.depthTex = tex;
   }
 
@@ -2240,5 +2584,17 @@ export class Renderer3D {
       this.waterMat.setVector2('uMapSize', new Vector2(this.state.w, this.state.h));
       this.waterMat.setTexture('uDepth', this.depthTex);
     }
+    this.caveWaterMat.setMatrix('world', Matrix.Identity());
+    this.caveWaterMat.setMatrix('viewProjection', this.scene.getTransformMatrix());
+    this.caveWaterMat.setFloat('uTime', now * 0.001);
+    this.caveWaterMat.setVector3('uCamPos', this.cam.position);
+    this.caveWaterMat.setVector3('uSunDir', new Vector3(sunDir.x, sunDir.y, sunDir.z));
+    this.caveWaterMat.setVector3('uSunColor', new Vector3(sunCol.r, sunCol.g, sunCol.b));
+    this.caveWaterMat.setFloat('uSunUp', sunUp);
+    this.caveWaterMat.setVector3('uHorizon', new Vector3(warmHorizon.r, warmHorizon.g, warmHorizon.b));
+    this.caveWaterMat.setVector3('uFogColor', new Vector3(fog.r, fog.g, fog.b));
+    this.caveWaterMat.setFloat('uFogDensity', this.scene.fogDensity);
+    this.caveWaterMat.setVector3('uTorchPos', this.torchLight.position);
+    this.caveWaterMat.setFloat('uTorchPower', Math.min(1.6, this.torchLight.intensity / 3));
   }
 }
