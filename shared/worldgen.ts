@@ -6,7 +6,7 @@
  *  only reach them by boat), broad mountain ranges with cliff walls and snow
  *  peaks, and climate regions: plains, forests and deserts.
  */
-import { MAP_H, MAP_W, MAX_CUT, SEA_LEVEL, digHeight } from './constants.ts';
+import { MAP_H, MAP_W, MAX_CUT, SEA_LEVEL } from './constants.ts';
 import {
   TILE_DESERT,
   TILE_FOREST,
@@ -170,20 +170,57 @@ function kitSpots(seed: number, sx: number, sy: number): Map<number, string> {
     const y = Math.round(sy + Math.sin(a) * r);
     out.set(nodeId(x, y), ring[k]);
   }
-  // First coal and first copper a little farther out: the pickaxe gets use.
-  const ores: [string, number][] = [
-    ['coal', 0.6],
-    ['copper', 2.4],
-    ['coal', 3.9],
+  return out;
+}
+
+/**
+ * First coal and copper of a new map: hidden veins a short walk from spawn.
+ * The coal is one cut down and the copper two cuts down, so the pickaxe has
+ * work from the start without any ore lying open on the surface.
+ */
+function kitVeins(seed: number, sx: number, sy: number): Map<number, { type: string; depth: number }> {
+  const out = new Map<number, { type: string; depth: number }>();
+  const veins: [string, number, number][] = [
+    ['coal', 0.6, 1],
+    ['copper', 2.4, 2],
+    ['coal', 3.9, 2],
   ];
-  for (const [type, shift] of ores) {
+  for (const [type, shift, depth] of veins) {
     const a = shift + (hash2(seed, 7, 9, 29) - 0.5) * 0.3;
     const r = 10 + hash2(seed, 3, 5, 31) * 4;
     const x = Math.round(sx + Math.cos(a) * r);
     const y = Math.round(sy + Math.sin(a) * r);
-    if (!out.has(nodeId(x, y))) out.set(nodeId(x, y), type);
+    const id = nodeId(x, y);
+    if (!out.has(id)) out.set(id, { type, depth });
   }
   return out;
+}
+
+/**
+ * Hidden ore vein at a world tile, or null. A low-frequency field makes a
+ * connected patch of vein tiles; the ore type stays the same across each
+ * 3x3 patch and coal sits nearer the surface than copper or iron. Depth is
+ * counted in cuts from the tile top, so deep veins reach far below the sea.
+ */
+function veinAt(
+  seed: number,
+  gx: number,
+  gy: number,
+  maxCuts: number,
+): { type: string; depth: number } | null {
+  const wx = gx + (fbm(seed + 4701, gx * 0.06, gy * 0.06, 2) - 0.5) * 7;
+  const wy = gy + (fbm(seed + 4801, gx * 0.06, gy * 0.06, 2) - 0.5) * 7;
+  if (fbm(seed + 4301, wx * 0.13, wy * 0.13, 3) <= 0.775) return null;
+  const kind = hash2(seed, Math.floor(wx / 3), Math.floor(wy / 3), 57);
+  const type = kind < 0.47 ? 'coal' : kind < 0.88 ? 'copper' : 'iron';
+  const roll = hash2(seed, gx, gy, 43);
+  const depth =
+    type === 'coal'
+      ? 2 + Math.floor(roll * 7)
+      : type === 'copper'
+        ? 3 + Math.floor(roll * 11)
+        : 8 + Math.floor(roll * Math.max(1, maxCuts - 7));
+  return { type, depth: Math.min(maxCuts, Math.max(1, depth)) };
 }
 
 export function generateWorld(
@@ -200,6 +237,7 @@ export function generateWorld(
   const nodes: WorldNodeSeed[] = [];
   const buried: { x: number; y: number; type: string; depth: number }[] = [];
   const kit = kitSpots(seed, spawnX, spawnY);
+  const kitV = kitVeins(seed, spawnX, spawnY);
 
   // Height with a 1-tile border: the coast needs to see its neighbor.
   const gw = w + 2;
@@ -212,13 +250,6 @@ export function generateWorld(
   }
   const H = (x: number, y: number): number => eh[(y + 1) * gw + (x + 1)];
   const wet = (x: number, y: number): boolean => H(x, y) < SEA_LEVEL;
-
-  const maxCutsAt = (x: number, y: number): number => {
-    const base = H(x, y);
-    let c = 0;
-    while (c < MAX_CUT && digHeight(base, c + 1) >= SEA_LEVEL + 0.02) c++;
-    return c;
-  };
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -242,112 +273,82 @@ export function generateWorld(
       else if (dry > 0.55) t = TILE_DESERT;
       else t = moist > 0.55 ? TILE_FOREST : TILE_GRASS;
       tiles[i] = t;
-      if (t === TILE_WATER) continue;
-
-      // Clean spawn: no resource on top of the first step.
+      // Surface minerals: only loose stones. Coal, copper and iron live in
+      // buried veins below, so the player digs to take them.
+      const id = nodeId(gx, gy);
+      const fixedVein = kitV.get(id);
       const sd = Math.hypot(gx - spawnX, gy - spawnY);
-      if (sd < 2.6) continue;
       // Low sand (sandbar) fades into the smoothed water of the shader.
       // A resource there would float, so only the high beach gets a resource.
-      if (t === TILE_SAND && e < SEA_LEVEL + 0.05) continue;
-
-      const id = nodeId(gx, gy);
-      const fixed = kit.get(id);
-      let type: string | null = fixed ?? null;
-      if (!type) {
-        const roll = hash2(seed, gx, gy, 33);
-        // Woodland comes in wide patches: a closed wood and a thin stand are
-        // often only a short walk apart. The thickness field is separate from
-        // the species field, so the density never follows the tree type.
-        const wood = woodAt(seed, gx, gy);
-        const density = Math.sqrt(wood);
-        // The wood thins out as the ground nears the water, so a forest does
-        // not end in a straight line at the beach.
-        let shore = 4;
-        if (t !== TILE_SAND) {
-          for (let d = 1; d <= 3 && shore === 4; d++) {
-            const wetAt = (ax: number, ay: number): boolean =>
-              ax >= -1 && ay >= -1 && ax <= w && ay <= h && wet(ax, ay);
-            if (wetAt(x + d, y) || wetAt(x - d, y) || wetAt(x, y + d) || wetAt(x, y - d)) shore = d;
+      const surfaceOk =
+        t !== TILE_WATER &&
+        sd >= 2.6 &&
+        !(t === TILE_SAND && e < SEA_LEVEL + 0.05) &&
+        !fixedVein;
+      if (surfaceOk) {
+        const fixed = kit.get(id);
+        let type: string | null = fixed ?? null;
+        if (!type) {
+          const roll = hash2(seed, gx, gy, 33);
+          // Woodland comes in wide patches: a closed wood and a thin stand are
+          // often only a short walk apart. The thickness field is separate from
+          // the species field, so the density never follows the tree type.
+          const wood = woodAt(seed, gx, gy);
+          const density = Math.sqrt(wood);
+          // The wood thins out as the ground nears the water, so a forest does
+          // not end in a straight line at the beach.
+          let shore = 4;
+          if (t !== TILE_SAND) {
+            for (let d = 1; d <= 3 && shore === 4; d++) {
+              const wetAt = (ax: number, ay: number): boolean =>
+                ax >= -1 && ay >= -1 && ax <= w && ay <= h && wet(ax, ay);
+              if (wetAt(x + d, y) || wetAt(x - d, y) || wetAt(x, y + d) || wetAt(x, y - d)) shore = d;
+            }
+          }
+          const fringe = t === TILE_SAND ? 1 : 0.45 + 0.55 * smoothstep(1, 3, shore);
+          if (t === TILE_GRASS) {
+            // Clay sits on near-water grass, but only on ground where no tree
+            // grew: the tree roll runs first, so clay never empties the field.
+            const inlandWater =
+              wet(x + 2, y) || wet(x - 2, y) || wet(x, y + 2) || wet(x, y - 2);
+            if (roll < 0.011) type = 'stone';
+            else if (roll < 0.045) type = 'stick';
+            else if (roll < 0.085) type = 'fiber';
+            else if (roll < 0.085 + 0.33 * wood * fringe) type = 'tree';
+            else if (inlandWater && hash2(seed, gx, gy, 34) < 0.06) type = 'clay';
+          } else if (t === TILE_FOREST) {
+            const trees = Math.min(0.56, (0.004 + 0.6 * wood) * fringe);
+            if (roll < trees) type = 'tree';
+            else if (roll < trees + 0.03) type = 'stick';
+            else if (roll < trees + 0.045) type = 'fiber';
+          } else if (t === TILE_DESERT) {
+            // Dry ground: loose stones and dry sticks, never trees or clay.
+            if (roll < 0.035) type = 'stone';
+            else if (roll < 0.045) type = 'stick';
+          } else if (t === TILE_HILL) {
+            const trees = Math.min(0.4, (0.005 + 0.34 * wood) * fringe);
+            if (roll < trees) type = 'tree';
+            else if (roll < trees + 0.05) type = 'stone';
+            else if (roll < trees + 0.11) type = 'fiber';
+          } else if (t === TILE_SAND) {
+            // Palms follow the same patches as the woods, but the shore always
+            // keeps a few.
+            if (roll < 0.035 + 0.09 * density) type = 'tree';
+          } else if (t === TILE_ROCK) {
+            if (roll < 0.06) type = 'stone';
           }
         }
-        const fringe = t === TILE_SAND ? 1 : 0.45 + 0.55 * smoothstep(1, 3, shore);
-        if (t === TILE_GRASS) {
-          // Clay sits on near-water grass, but only on ground where no tree
-          // grew: the tree roll runs first, so clay never empties the field.
-          const inlandWater =
-            wet(x + 2, y) || wet(x - 2, y) || wet(x, y + 2) || wet(x, y - 2);
-          if (roll < 0.011) type = 'stone';
-          else if (roll < 0.045) type = 'stick';
-          else if (roll < 0.085) type = 'fiber';
-          else if (roll < 0.085 + 0.33 * wood * fringe) type = 'tree';
-          else if (inlandWater && hash2(seed, gx, gy, 34) < 0.06) type = 'clay';
-        } else if (t === TILE_FOREST) {
-          const trees = Math.min(0.56, (0.004 + 0.6 * wood) * fringe);
-          if (roll < trees) type = 'tree';
-          else if (roll < trees + 0.03) type = 'stick';
-          else if (roll < trees + 0.045) type = 'fiber';
-        } else if (t === TILE_DESERT) {
-          // Dry ground: stone and dry sticks, never trees or clay.
-          if (roll < 0.035) type = 'stone';
-          else if (roll < 0.045) type = 'stick';
-          else if (roll < 0.05) type = 'coal';
-        } else if (t === TILE_HILL) {
-          const trees = Math.min(0.4, (0.005 + 0.34 * wood) * fringe);
-          if (roll < trees) type = 'tree';
-          else if (roll < trees + 0.05) type = 'stone';
-          else if (roll < trees + 0.065) type = 'coal';
-          else if (roll < trees + 0.075 && e > 0.7) type = 'copper';
-          else if (roll < trees + 0.082 && e > 0.78) type = 'iron';
-          else if (roll < trees + 0.11) type = 'fiber';
-        } else if (t === TILE_SAND) {
-          // Palms follow the same patches as the woods, but the shore always
-          // keeps a few.
-          if (roll < 0.035 + 0.09 * density) type = 'tree';
-        } else if (t === TILE_ROCK) {
-          if (roll < 0.06) type = 'stone';
-          else if (roll < 0.1) type = 'coal';
-          else if (roll < 0.13) type = 'copper';
-          else if (roll < 0.145) type = 'iron';
-        }
+        // Grid coordinates (the id uses world coordinates, which do not change as the map grows).
+        if (type) nodes.push({ id, type, x, y });
       }
-      // Grid coordinates (the id uses world coordinates, which do not change as the map grows).
-      if (type) nodes.push({ id, type, x, y });
 
-      // ---------- buried ore ----------
-      if (t !== TILE_ROCK && t !== TILE_HILL) continue;
-      if (hash2(seed, gx, gy, 41) > 0.5) continue;
-      const max = maxCutsAt(x, y);
-      if (max < 2) continue;
-      const roll = hash2(seed, gx, gy, 43);
-      let vein: string | null = null;
-      let depth = 2;
-      if (t === TILE_ROCK) {
-        if (roll < 0.05) vein = 'coal';
-        else if (roll < 0.09) {
-          vein = 'copper';
-          depth = 3;
-        } else if (roll < 0.13 && max >= 4) {
-          vein = 'copper';
-          depth = Math.min(max, 4 + Math.floor(hash2(seed, gx, gy, 47) * 3));
-        } else if (roll < 0.145 && max >= 6) {
-          vein = 'iron';
-          depth = Math.min(max, 6 + Math.floor(hash2(seed, gx, gy, 53) * 2));
-        }
+      // ---------- buried ore veins ----------
+      if (fixedVein) {
+        buried.push({ x, y, type: fixedVein.type, depth: fixedVein.depth });
       } else {
-        if (roll < 0.035) vein = 'coal';
-        else if (roll < 0.06) {
-          vein = 'copper';
-          depth = 2 + Math.floor(hash2(seed, gx, gy, 59) * 2);
-        } else if (roll < 0.07 && max >= 5) {
-          vein = 'copper';
-          depth = Math.min(max, 5 + Math.floor(hash2(seed, gx, gy, 61) * 3));
-        } else if (roll < 0.075 && max >= 6) {
-          vein = 'iron';
-          depth = Math.min(max, 6 + Math.floor(hash2(seed, gx, gy, 67) * 2));
-        }
+        const vein = veinAt(seed, gx, gy, MAX_CUT);
+        if (vein) buried.push({ x, y, type: vein.type, depth: vein.depth });
       }
-      if (vein) buried.push({ x, y, type: vein, depth: Math.min(max, Math.max(1, depth)) });
     }
   }
 

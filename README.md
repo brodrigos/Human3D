@@ -12,9 +12,9 @@ A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down san
 - **Islands and sea**: deep ocean separates the lands. You can swim into the water on foot, or use a boat to cross it faster. You can dig the sea floor and stack soil to make a new shore; digging under the sea or into a water vein floods the cave with moving water, a visible stream from the ceiling or the side tile, and slower movement and jumps while the body is deep in it.
 - **Biomes**: plains, forests, deserts and mountain ranges, each with its own ground color and resources.
 - **3D camera**: a perspective view that follows your character. Zoom with the wheel, drag with the middle mouse button to look around, and press `Q` (or the minimap buttons) to turn the view 90°. The minimap turns with it.
-- **Terrain editing**: dig the ground tile by tile (up to 10 cuts). On a slope, click a lower layer to open one two-layer cave cell next to open air; the earth above stays (nothing falls). You can walk into a dug cell from its mouth upright: the floor holds you, and the walls and ceiling stop you. Fill gives the soil back into a hole, places a soil block on open ground, or fills a dug cave cell. Stack blocks as high as your soil allows; every block has the same height. A soil block is solid: walk around it, or jump to stand on top.
-- **Buried ore**: hidden coal and copper seams up to 7 cuts deep. The deeper the seam, the more ore it gives. A prospecting sign warns you when a seam is near.
-- **Trees, stones and saplings**: cutting a tree gives wood and 3 saplings, but it does not grow back. A planted sapling becomes a new tree. Loose stone and ore do not come back either.
+- **Terrain editing**: dig the ground tile by tile (up to 24 cuts). On a slope, click a lower layer to open one two-layer cave cell next to open air; the earth above stays (nothing falls). You can walk into a dug cell from its mouth upright: the floor holds you, and the walls and ceiling stop you. Fill gives the soil back into a hole, places a soil block on open ground, or fills a dug cave cell. Stack blocks as high as your soil allows; every block has the same height. A soil block is solid: walk around it, or jump to stand on top.
+- **Buried ore**: the surface holds only loose stones. Coal, copper and iron lie underground in veins, also deep below the water line. The player digs to take them; a deeper vein gives more ore, and a prospecting sign warns when a vein is near.
+- **Trees, stones and saplings**: cutting a tree gives wood and 3 saplings, but it does not grow back. A planted sapling becomes a new tree. Loose stones on the surface and ore veins underground do not come back either.
 - **Crafting chain**: rope, stone hatchet, pickaxe, plank, brick, charcoal, copper bar, wire, hammer and boat.
 - **Buildings**: campfire, workbench, floor, wall, shared chest and a furnace that smelts copper.
 - **Eras and discoveries**: Hands → Stone → Fire → Ceramics → Copper.
@@ -126,14 +126,14 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 
 ### Digging and finding ore
 
-1. Make a stone pickaxe (sticks, stone and rope) to mine rock and seams.
-2. Tap **Dig** (or press `E`) and tap a tile near you. Each hit lowers the ground a little and gives **1 Soil** (or **1 Stone**, on rock ground).
-3. When you dig the first level, a "Sign of ... nearby" warning may appear. Dig the tiles around it to find the seam.
-4. When the cut reaches the depth of the seam, the tile turns into rock and gives the ore: coal or copper.
+1. Make a stone pickaxe (sticks, stone and rope) to mine rock and veins.
+2. Tap **Dig** (or press `E`) and tap a tile near you. Each hit lowers the ground a little and gives **1 Soil** (or **1 Stone**, on rock ground). The surface has only loose stones: all coal, copper and iron are hidden in veins underground, also below the sea.
+3. When you dig the first level, a "Sign of ... nearby" warning may appear. Dig down on that tile and on the tiles around it to find the vein.
+4. When the cut reaches the depth of the vein, the tile turns into rock and gives the ore: coal or copper.
 5. **Filling** (or `R`) costs 1 Soil. On a hole it gives back one cut. On open ground it places one soil block. You can stack blocks as high as you have soil; each block has the same height. Dig a block to get the soil back. A block is solid: walking into it stops you, and a jump lands on its top. One jump puts you on a single block; stack blocks as steps to go higher.
-6. Each tile takes up to 10 cuts. Cuts and fills use the same block height. You can dig below the water line and into the water floor; a surface pit on dry land stays dry, and a cave cell floods only from the sea or a water vein. A deep pit below sea level looks like a pool.
-7. **Cave cells**: click a slope face below the tile top to open a two-layer cave cell. A cell is 2.24 units high: the 1.8 body stands upright inside. A cell can only be dug if both its layers hold earth and the cell touches open air (above, on a side, or next to a dug cell), within reach and at body height. Each cell gives 2 Soil, or 2 Stone on rock (a stone pickaxe is needed). Earth above or beside a dug cell never collapses. Walking into a tunnel puts the feet on the floor of the lowest dug cell; the walls and the ceiling stop the body, and a jump inside stops the head below the ceiling. Clicking the top layer of a tile still uses the cuts above. Click inside a tunnel to dig the next cell across the wall, or switch to Fill to put 2 Soil back into a dug cell. The ground surface is clipped by the dug layers, so a tunnel mouth opens in a slope with no gaps. Inside a cave the roof blocks the sun, so the walls and the floor stay in the shadow of the ground above. The torch lights only the dug cell you stand in. A hidden seam in either layer of a dug cell can be mined straight from the cave: that cell gives the ore. Cave cells stay in the save, grow with the map and move with it; older saves start with no dug cells, and a saved one-layer cell is widened to a two-layer cave cell when the room loads. `?cave=test` digs a test tunnel into a hill slope near the player on that client only.
-8. A deep seam gives more: a seam at depth 3 or more gives 2 ore per tile; at depth 6 or more it gives 3.
+6. Each tile takes up to 24 cuts. Cuts and fills use the same block height. You can dig far below the water line and into the sea floor; a surface pit on dry land stays dry, and a cave cell floods only from the sea or a water vein. The body goes down to the bottom several levels under the surface.
+7. **Cave cells**: click a slope face below the tile top to open a two-layer cave cell. A cell is 2.24 units high: the 1.8 body stands upright inside. A cell can only be dug if both its layers hold earth and the cell touches open air (above, on a side, or next to a dug cell), within reach and at body height. Each cell gives 2 Soil, or 2 Stone on rock (a stone pickaxe is needed). Earth above or beside a dug cell never collapses. Walking into a tunnel puts the feet on the floor of the lowest dug cell; the walls and the ceiling stop the body, and a jump inside stops the head below the ceiling. Clicking the top layer of a tile still uses the cuts above. Click inside a tunnel to dig the next cell across the wall, or switch to Fill to put 2 Soil back into a dug cell. The ground surface is clipped by the dug layers, so a tunnel mouth opens in a slope with no gaps. Inside a cave the roof blocks the sun, so the walls and the floor stay in the shadow of the ground above. The torch lights only the dug cell you stand in. A hidden vein in either layer of a dug cell can be mined straight from the cave: that cell gives the ore. Cave cells stay in the save, grow with the map and move with it; older saves start with no dug cells, and a saved one-layer cell is widened to a two-layer cave cell when the room loads. `?cave=test` digs a test tunnel into a hill slope near the player on that client only.
+8. A deep vein gives more: a vein at depth 3 or more gives 2 ore per tile; at depth 6 or more it gives 3.
 9. **Cave water**: dig the sea floor, or open a cell beside the sea, and sea water pours into the cave from the ceiling or through the side tile. A hidden water vein in the dug cell, in the wall beside it or in the rock above it also floods the cave. Water rises steadily to the sea or vein level and fills the connected cave cells; a tunnel mouth on land caps it at the ground. Digging beside a flooded cell lets water spread into the new opening. In cave water deeper than a puddle the body walks slower, jumps lower and falls slower. The water surface animates and the inflow shows as a stream with droplets. Water is saved with the room.
 
 ### Trees, stones and saplings
@@ -141,7 +141,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 - A cut tree gives 2 Wood, 1 Stick and 3 Saplings. It does not grow back.
 - Open the **Dig** panel and choose **Plant**, then click empty grass, forest or hill. It costs 1 sapling and a tree grows. Trees are now at least 3× taller than before.
 - You cannot plant in a hole: fill it first.
-- Loose stone, coal, copper and iron also do not come back after you take them.
+- Loose stones and buried coal, copper and iron veins also do not come back after you take them.
 
 ### Boat and islands
 
@@ -152,7 +152,7 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 5. When you reach an island, press `V` again. You step out on the first free ground near the boat.
 6. The boat stays in your inventory: it is not lost in the water. To go back, get in again near the shore.
 
-Iron already appears on the map, but it needs a bronze pickaxe: that is for the next phase.
+Iron veins already lie underground, but they need a bronze pickaxe: that is for the next phase.
 
 ## Project structure
 
@@ -176,7 +176,7 @@ shared/             Code shared by both sides
   constants.ts      Simulation constants and ranges
   data.ts           Items, recipes, buildings, eras
   types.ts          Types and client/server messages
-  worldgen.ts       World generation, relief and buried seams
+  worldgen.ts       World generation, relief and buried ore veins
 docs/               Screenshots used in this README
 public/models/      CC0 GLB models from 3D Valley and Mint
 ```
@@ -185,7 +185,7 @@ The server has the last word: the client only asks for actions and draws the sta
 
 ## World saving
 
-Each room is saved to `data/rooms/<room>.json` every 30 seconds and when a player leaves. The file holds the map seed, the current world size, the dig cuts, the dug underground layers, the seams already found, the planted trees, the gathered resources, the buildings, the discoveries, the chests, the furnaces, the boat and the inventories.
+Each room is saved to `data/rooms/<room>.json` every 30 seconds and when a player leaves. The file holds the map seed, the current world size, the dig cuts, the dug underground layers, the veins already found, the planted trees, the gathered resources, the buildings, the discoveries, the chests, the furnaces, the boat and the inventories.
 
 The map grows on the server and each client rebuilds the new ground from the same seed. That keeps the world the same for everyone, even after it grows a lot.
 

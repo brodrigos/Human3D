@@ -27,8 +27,8 @@ export const H_SCALE = 16;
 
 /** How much the ground drops with each dig cut. It is also the height of one soil block. */
 export const DIG_STEP = 0.07;
-/** Maximum cuts on the same tile. */
-export const MAX_CUT = 10;
+/** Maximum cuts on the same tile: deep enough to mine far below the sea. */
+export const MAX_CUT = 24;
 /**
  * Safety floor for a corrupted save. Gameplay does not use it as a height
  * limit: a player can stack soil while they have soil in the inventory.

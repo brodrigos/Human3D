@@ -84,8 +84,10 @@ export function floorAt(world: BodyWorld, x: number, y: number, alt: number): nu
   } else {
     base = groundUnder(world, tx, ty, top);
   }
-  // Open water floats the body; a dug pocket under the sea floor stays dry.
-  if (base === top && world.tiles[ty * world.w + tx] === TILE_WATER) {
+  // Open water floats the body. A dug pit (on land or in the sea floor) lets
+  // the body walk down to its bottom, even several levels below the water.
+  const i = ty * world.w + tx;
+  if (base === top && world.tiles[i] === TILE_WATER && (world.cuts[i] ?? 0) <= 0) {
     return Math.max(base, WATER_FLOAT_Y);
   }
   return base;

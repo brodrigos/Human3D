@@ -140,22 +140,22 @@ export const NODES: Record<string, NodeDef> = {
     desc: 'Needs a stone pickaxe.',
   },
   copper: {
-    name: 'Copper Rock',
+    name: 'Copper Vein',
     tool: 'pickaxe',
     tier: 1,
     duration: 5.5,
     yields: [{ item: 'copper_ore', count: 1 }],
     respawn: 0,
-    desc: 'Green stains on the rock. Needs a stone pickaxe.',
+    desc: 'Green stains underground. Needs a stone pickaxe.',
   },
   iron: {
-    name: 'Iron Rock',
+    name: 'Iron Vein',
     tool: 'pickaxe',
     tier: 3,
     duration: 7,
     yields: [{ item: 'iron_ore', count: 1 }],
     respawn: 0,
-    desc: 'Real iron. Needs a bronze pickaxe — next phase.',
+    desc: 'Real iron underground. Needs a bronze pickaxe — next phase.',
   },
 };
 

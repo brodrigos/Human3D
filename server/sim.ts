@@ -679,7 +679,7 @@ export class Room {
       return 'Gather 12 stones and 5 clay (from the water edge) and build a furnace (B).';
     }
     if (!this.tech.has('copper')) {
-      return 'Mine copper from the green rocks. Dig deep in the hills: the bigger veins are below.';
+      return 'Dig underground to find copper veins: look for signs while digging. Deep seams give more ore.';
     }
     return 'Copper mastered. Make wire and the hammer — iron and electricity are the next phase.';
   }
@@ -1039,7 +1039,7 @@ export class Room {
 
   /**
    * Hidden vein of a tile that sits in cave layer `k`: one cut is one layer
-   * high, so the seam is in the layer that holds its centre. A cave cell
+   * high, so the vein is in the layer that holds its centre. A cave cell
    * checks both of its layers.
    */
   private veinAtCell(x: number, y: number, k: number): { type: string; depth: number; taken: boolean } | null {
@@ -1332,8 +1332,9 @@ export class Room {
     if (!hitVein && cut === 0) {
       const near = this.nearbyVein(x, y);
       if (near) {
-        const where = near.depth > 3 ? 'deep down' : 'nearby';
-        this.toast(p, `A sign of ${NODES[near.type]?.name ?? near.type} ${where}. Dig around.`, 'info');
+        const where = near.depth > 6 ? 'deep down' : 'nearby';
+        const hint = near.dist === 0 ? 'Dig here.' : 'Dig around.';
+        this.toast(p, `A sign of ${NODES[near.type]?.name ?? near.type} ${where}. ${hint}`, 'info');
       }
     }
     this.dirtyTerrain.add(i);
@@ -1342,18 +1343,18 @@ export class Room {
   }
 
   /** Nearest hidden vein (up to 2 tiles away) and its depth. */
-  private nearbyVein(x: number, y: number): { type: string; depth: number } | null {
-    let best: { type: string; depth: number } | null = null;
+  private nearbyVein(x: number, y: number): { type: string; depth: number; dist: number } | null {
+    let best: { type: string; depth: number; dist: number } | null = null;
     let bestD = 99;
     for (const [i, v] of this.buried) {
       if (v.taken) continue;
       const vx = i % this.world.w;
       const vy = (i / this.world.w) | 0;
       const d = Math.max(Math.abs(vx - x), Math.abs(vy - y));
-      if (d === 0 || d > 2) continue;
+      if (d > 2) continue;
       if (d < bestD) {
         bestD = d;
-        best = { type: v.type, depth: v.depth };
+        best = { type: v.type, depth: v.depth, dist: d };
       }
     }
     return best;
