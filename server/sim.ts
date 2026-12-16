@@ -1,6 +1,6 @@
 /** Authoritative simulation of a room: the server decides everything. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { WebSocket } from 'ws';
 import {
   DISCOVERIES,
@@ -193,7 +193,8 @@ interface SaveFile {
   chat: ChatMsg[];
 }
 
-const SAVE_DIR = join(process.cwd(), 'data', 'rooms');
+const DATA_DIR = resolve(process.env.DATA_DIR || join(process.cwd(), 'data'));
+const SAVE_DIR = join(DATA_DIR, 'rooms');
 
 export function clampName(name: unknown): string {
   const s = String(name ?? '')

@@ -72,6 +72,10 @@ PORT=8080 npm start
 
 Open `http://localhost:8080`. In production, put a reverse proxy (Caddy, Nginx) in front and forward the `/ws` path too, with WebSocket support. Without it the game opens but does not connect.
 
+### Host on Render
+
+`render.yaml` defines a Starter web service with a 1 GB persistent disk. In Render, choose **New → Blueprint**, select this repository and apply it. The disk is mounted at `/var/data`, and room saves go to `/var/data/rooms`. Keep one instance only. Render gives an HTTPS URL and handles WebSocket (`wss://`) on the same port. Open that URL in Safari on the iPhone. The game has no login, so use an unguessable room name.
+
 The server has a health check at `GET /health`, which answers `{"ok":true,"rooms":[...]}`.
 
 ## Scripts
@@ -90,6 +94,7 @@ The server has a health check at `GET /health`, which answers `{"ok":true,"rooms
 | Name | Default | Use |
 | --- | --- | --- |
 | `PORT` | `3001` | HTTP and WebSocket port of the production server. |
+| `DATA_DIR` | `data` | Folder for persistent saves; rooms are stored in `DATA_DIR/rooms`. |
 
 ## How to play
 
