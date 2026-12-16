@@ -1,6 +1,6 @@
 # Human3D
 
-A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared world, the server and the rules are the same; the client now draws a perspective 3D world with smooth terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. The environment models are CC0 assets from [3D Valley](https://3dvalley.com/library) and [Mint](https://mint.gg/free-3d-models), and the player is a CC0 character by [Vuena](https://vuena.itch.io/blocky-characters-free-sample), all bundled in `public/models/`; the game downloads nothing at runtime and falls back to Babylon primitives if a model fails to load.
+A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared world, the server and the rules are the same; the client now draws a perspective 3D world with smooth terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. The environment models are CC0 assets from [3D Valley](https://3dvalley.com/library) and [Meshy](https://www.meshy.ai/), and the player is a CC0 character by [Vuena](https://vuena.itch.io/blocky-characters-free-sample), all bundled in `public/models/`; the game downloads nothing at runtime and falls back to Babylon primitives if a model fails to load.
 
 ![The coast at noon](docs/screenshot.png)
 
@@ -202,7 +202,7 @@ shared/             Code shared by both sides
   types.ts          Types and client/server messages
   worldgen.ts       World generation, relief and buried ore veins
 docs/               Screenshots used in this README
-public/models/      CC0 GLB models from 3D Valley and Mint
+public/models/      CC0 GLB models from 3D Valley, Meshy and other CC0 packs
 ```
 
 The server has the last word: the client only asks for actions and draws the state it gets, at 15 ticks per second.
@@ -227,11 +227,11 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 - Original game, server and rules: [human](https://github.com/brodrigos/human) by [brodrigos](https://github.com/brodrigos).
 - 3D client: this repository, built with [Babylon.js](https://www.babylonjs.com/).
-- Models: [3D Valley](https://3dvalley.com/library) and [Mint](https://mint.gg/free-3d-models), CC0. The palm tree is a textured model from Mint (made with its model generator). The pine and birch are CC0 models by cayceeb12 from Meshy ([pine](https://www.meshy.ai/posts/0199768c-4095-728e-85c2-78da96dd6a7a), [birch](https://www.meshy.ai/posts/01997689-ce18-725f-88e0-3647197bbddb)), and the second pine is a CC0 model by shaunhartley53 from Meshy ([pine tree](https://www.meshy.ai/posts/pine-tree-01a0422a-26c2-7648-b4ff-f7c997ead164)), all simplified and resized for the game. The rest of the environment packs are by [Quaternius](https://quaternius.com/) (stump, chest), [Kenney](https://kenney.nl/) (rocks, resources, buildings, boat) and OpenGameArt (clay jar). The player is the hero of the [free low-poly characters](https://github.com/Vuena/free-low-poly-characters-cc0) set by [Vuena](https://vuena.itch.io/), CC0, with its palette texture and its idle, walk and run clips.
+- Models: [3D Valley](https://3dvalley.com/library), CC0. The palm tree is a CC0 model by topazdragon117 from Meshy ([palm tree](https://www.meshy.ai/posts/palm-tree-01a20157-52a6-7395-8990-f2cfc9d6e821)). The pine and birch are CC0 models by cayceeb12 from Meshy ([pine](https://www.meshy.ai/posts/0199768c-4095-728e-85c2-78da96dd6a7a), [birch](https://www.meshy.ai/posts/01997689-ce18-725f-88e0-3647197bbddb)), and the second pine is a CC0 model by shaunhartley53 from Meshy ([pine tree](https://www.meshy.ai/posts/pine-tree-01a0422a-26c2-7648-b4ff-f7c997ead164)). All four tree models are simplified and resized for the game. The rest of the environment packs are by [Quaternius](https://quaternius.com/) (stump, chest), [Kenney](https://kenney.nl/) (rocks, resources, buildings, boat) and OpenGameArt (clay jar). The player is the hero of the [free low-poly characters](https://github.com/Vuena/free-low-poly-characters-cc0) set by [Vuena](https://vuena.itch.io/), CC0, with its palette texture and its idle, walk and run clips.
 
 ## Versions
 
-- **Unreleased** — new birch and pine tree models replace the oak and pine trees, with a second pine model for variety, and cave water: sea water and hidden water veins flood dug caves from the ceiling and through the side tile, with a rising animated surface, inflow streams and droplets, slower movement and jumps in deep water, and water saved with the room.
+- **Unreleased** — new birch, pine and palm tree models replace the oak, pine and palm trees, with a second pine model for variety, and cave water: sea water and hidden water veins flood dug caves from the ceiling and through the side tile, with a rising animated surface, inflow streams and droplets, slower movement and jumps in deep water, and water saved with the room.
 - **v0.5.0** — caves: open a two-layer cave cell (2.24 m high, so the body walks upright) in a slope face or tunnel wall, walk inside with a floor, walls and a ceiling, jump with the head below the ceiling, fill a dug cave cell, and mine a hidden seam from a cave cell. Each cell gives 2 Soil or 2 Stone, and filling costs 2 Soil. The roof casts a real shadow on the cave, and the torch lights the dug cell you stand in. Cave cells are saved, grow with the map and load from older saves (an old one-layer cell widens to two layers). Also: the textured, animated player, tapping the ground to walk there, lighter trees near the view, and `?fps=1` to read the frame rate.
 - **v0.4.1** — a more responsive jump: a Space press a moment before the landing starts the next jump at the landing, and a press just after you walk off a block edge still jumps.
 - **v0.4.0** — a real jump: the body rises, falls with gravity and lands on top of a soil block. Soil blocks are solid boxes now; walking into a taller block stops you, and digging the block under your feet makes you fall. The client and the server share the same ground math.
