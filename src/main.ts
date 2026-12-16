@@ -13,8 +13,10 @@ import {
 import { cornerY, groundY } from '../shared/terrain.ts';
 import { NODES, buildDef, itemName, toolTier } from '../shared/data.ts';
 import {
+  TILE_GRASS,
   TILE_WATER,
   type ClientMsg,
+  type NodeInfo,
   type StructureInfo,
   type TickMsg,
   type WelcomeMsg,
@@ -107,6 +109,12 @@ class Game implements GameRef {
   private fpsMeter: ((now: number) => void) | null = null;
   /** `?cave=test`: draw a test cave shape near the player (client only). */
   private caveTest = false;
+  /** Resource under the pointer, from the last mouse ray pick. */
+  private hoverNode: NodeInfo | null = null;
+  /** Last tooltip contents, so mouse movement only moves the box. */
+  private tooltipSig = '';
+  /** Time of the last crosshair ray pick in first person. */
+  private aimAt = 0;
 
   constructor() {
     this.canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -149,6 +157,9 @@ class Game implements GameRef {
     if (kind) this.digMode = null;
     this.ui.applyPlacement();
     this.renderer.ghost = null;
+    // In first person the hover pick is throttled without a ghost: refresh it
+    // now so the ghost starts on the current crosshair tile, not an old one.
+    if (kind && this.renderer.firstPerson) this.renderer.hover = this.renderer.centerTile();
     if (kind && this.renderer.hover) this.refreshGhost();
   }
 
@@ -472,17 +483,19 @@ class Game implements GameRef {
       if (this.digMode === 'dig' || this.digMode === 'fill') {
         const aim = this.renderer.aimTerrain(this.mouse.x, this.mouse.y, this.digMode === 'fill');
         this.renderer.hover = aim ? { x: aim.x, y: aim.y } : null;
+        this.hoverNode = null;
       } else {
-        const tile = this.renderer.screenToTile(this.mouse.x, this.mouse.y);
-        const tree = !this.placement && !this.digMode ? this.renderer.pickTree(this.mouse.x, this.mouse.y) : null;
-        this.renderer.hover = tree ? { x: tree.x, y: tree.y } : tile;
+        const hit = this.renderer.pickTileAndNode(this.mouse.x, this.mouse.y);
+        this.renderer.hover = hit ? hit.tile : null;
+        this.hoverNode = hit ? hit.node : null;
       }
       this.refreshGhost();
-      this.updateTooltip();
+      this.updateTooltip(this.hoverNode);
     });
 
     this.canvas.addEventListener('mouseleave', () => {
       this.renderer.hover = null;
+      this.hoverNode = null;
       this.renderer.ghost = null;
       this.tooltip.classList.add('hidden');
     });
@@ -733,78 +746,92 @@ class Game implements GameRef {
 
   // ---------- tooltip ----------
 
-  private updateTooltip(): void {
+  private updateTooltip(node: NodeInfo | null): void {
     const el = this.tooltip;
     const tile = this.renderer.hover;
     if (this.renderer.firstPerson || !tile || this.placement || this.digMode || this.ui.chatFocused()) {
       el.classList.add('hidden');
       return;
     }
-    const node =
-      this.renderer.pickTree(this.mouse.x, this.mouse.y) ?? this.state.nodeAt(tile.x, tile.y);
     const st = this.state.structureAt(tile.x, tile.y);
     if (!node && !st) {
       el.classList.add('hidden');
       return;
     }
-    el.innerHTML = '';
-    if (node) {
-      const def = NODES[node.type];
-      if (!def) {
-        el.classList.add('hidden');
-        return;
-      }
-      const tier = def.tool ? toolTier(this.state.inv, def.tool) : 0;
-      const locked = !!def.tool && tier < def.tier;
-      const title = document.createElement('div');
-      title.className = 'tt-title';
-      title.textContent = node.type === 'tree' ? this.renderer.treeLabel(node) : def.name;
-      el.append(title);
-      const sub = document.createElement('div');
-      sub.className = locked ? 'tt-bad' : 'tt-sub';
-      sub.textContent = node.gone
-        ? node.regrowAt > 0
-          ? `Grows back in ${Math.max(0, Math.ceil((node.regrowAt - Date.now()) / 1000))}s`
-          : node.type === 'tree'
-            ? 'Chopped down — plant a sapling'
-            : 'Gone for good'
-        : locked
-          ? `Needs ${toolName(def.tool!, def.tier)}`
-          : 'Click to gather';
-      el.append(sub);
-      const yields = document.createElement('div');
-      yields.className = 'tt-good';
-      yields.textContent = def.yields.map((y) => `+${y.count} ${itemName(y.item)}`).join(' · ');
-      el.append(yields);
-    } else if (st) {
-      const def = buildDef(st.kind);
-      const title = document.createElement('div');
-      title.className = 'tt-title';
-      title.textContent = def?.name ?? st.kind;
-      el.append(title);
-      const you = this.state.you();
-      const far = you ? Math.hypot(st.x + 0.5 - you.x, st.y + 0.5 - you.y) > INTERACT_RANGE + 0.7 : false;
-      const sub = document.createElement('div');
-      sub.className = far ? 'tt-sub' : 'tt-good';
-      sub.textContent = far ? 'Walk here to use it' : 'Click to open';
-      el.append(sub);
-      if (st.furnace) {
-        const info = document.createElement('div');
-        info.className = 'tt-sub';
-        info.textContent =
-          st.furnace.progress > 0
-            ? 'Furnace lit, smelting.'
-            : st.furnace.input && st.furnace.fuel
-              ? 'Furnace ready to light.'
-              : 'Furnace empty.';
-        el.append(info);
-      }
-      if (st.items) {
-        const total = Object.values(st.items).reduce((a, b) => a + b, 0);
-        const info = document.createElement('div');
-        info.className = 'tt-sub';
-        info.textContent = `${total} items stored`;
-        el.append(info);
+    const def = node ? NODES[node.type] : undefined;
+    if (node && !def) {
+      el.classList.add('hidden');
+      return;
+    }
+    const tier = node && def?.tool ? toolTier(this.state.inv, def.tool) : 0;
+    const you = this.state.you();
+    const far = !!st && !!you && Math.hypot(st.x + 0.5 - you.x, st.y + 0.5 - you.y) > INTERACT_RANGE + 0.7;
+    const regrowSec =
+      node?.gone && node.regrowAt > 0 ? Math.max(0, Math.ceil((node.regrowAt - Date.now()) / 1000)) : 0;
+    const total = st?.items ? Object.values(st.items).reduce((a, b) => a + b, 0) : 0;
+    const furnaceState = st?.furnace
+      ? st.furnace.progress > 0
+        ? 2
+        : st.furnace.input && st.furnace.fuel
+          ? 1
+          : 0
+      : -1;
+    const nodeTile = node ? (this.state.tiles[node.y * this.state.w + node.x] ?? TILE_GRASS) : -1;
+    const sig = node
+      ? `n|${node.id}|${node.type}|${node.x},${node.y}|${nodeTile}|${node.gone ? 1 : 0}|${node.regrowAt}|${regrowSec}|${tier}`
+      : `s|${st!.id}|${st!.kind}|${far ? 1 : 0}|${furnaceState}|${st?.items ? 1 : 0}|${total}`;
+    if (sig !== this.tooltipSig) {
+      this.tooltipSig = sig;
+      el.innerHTML = '';
+      if (node && def) {
+        const locked = !!def.tool && tier < def.tier;
+        const title = document.createElement('div');
+        title.className = 'tt-title';
+        title.textContent = node.type === 'tree' ? this.renderer.treeLabel(node) : def.name;
+        el.append(title);
+        const sub = document.createElement('div');
+        sub.className = locked ? 'tt-bad' : 'tt-sub';
+        sub.textContent = node.gone
+          ? node.regrowAt > 0
+            ? `Grows back in ${regrowSec}s`
+            : node.type === 'tree'
+              ? 'Chopped down — plant a sapling'
+              : 'Gone for good'
+          : locked
+            ? `Needs ${toolName(def.tool!, def.tier)}`
+            : 'Click to gather';
+        el.append(sub);
+        const yields = document.createElement('div');
+        yields.className = 'tt-good';
+        yields.textContent = def.yields.map((y) => `+${y.count} ${itemName(y.item)}`).join(' · ');
+        el.append(yields);
+      } else if (st) {
+        const build = buildDef(st.kind);
+        const title = document.createElement('div');
+        title.className = 'tt-title';
+        title.textContent = build?.name ?? st.kind;
+        el.append(title);
+        const sub = document.createElement('div');
+        sub.className = far ? 'tt-sub' : 'tt-good';
+        sub.textContent = far ? 'Walk here to use it' : 'Click to open';
+        el.append(sub);
+        if (st.furnace) {
+          const info = document.createElement('div');
+          info.className = 'tt-sub';
+          info.textContent =
+            furnaceState === 2
+              ? 'Furnace lit, smelting.'
+              : furnaceState === 1
+                ? 'Furnace ready to light.'
+                : 'Furnace empty.';
+          el.append(info);
+        }
+        if (st.items) {
+          const info = document.createElement('div');
+          info.className = 'tt-sub';
+          info.textContent = `${total} items stored`;
+          el.append(info);
+        }
       }
     }
     el.classList.remove('hidden');
@@ -826,7 +853,7 @@ class Game implements GameRef {
     try {
       this.renderer.draw(dt);
       if (this.joined) {
-        this.aimFirstPerson();
+        this.aimFirstPerson(now);
         this.ui.sync(now);
         this.tickMove(now);
       }
@@ -842,8 +869,12 @@ class Game implements GameRef {
   };
 
   /** In first person the crosshair is the selection: aim from the screen centre. */
-  private aimFirstPerson(): void {
+  private aimFirstPerson(now: number): void {
     if (!this.renderer.firstPerson) return;
+    // Without a placement the hover has no visible effect. With a ghost on
+    // screen it must follow the camera every frame, as before.
+    if (!this.placement && now - this.aimAt < 100) return;
+    this.aimAt = now;
     this.renderer.hover = this.renderer.centerTile();
     this.refreshGhost();
     this.tooltip.classList.add('hidden');

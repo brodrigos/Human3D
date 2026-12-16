@@ -997,6 +997,10 @@ export function createAvatar(
 
 // ---------- small exported utilities ----------
 
+const instQ = new Quaternion();
+const instS = new Vector3();
+const instT = new Vector3();
+
 /** One matrix for a thin instance: position, yaw and uniform scale. */
 export function instanceMatrix(
   x: number,
@@ -1009,7 +1013,9 @@ export function instanceMatrix(
   tiltX = 0,
   tiltZ = 0,
 ): Matrix {
-  const q = Quaternion.RotationYawPitchRoll(yaw, tiltX, tiltZ);
-  return Matrix.Compose(new Vector3(sx, sy, sz), q, new Vector3(x, y, z));
+  Quaternion.RotationYawPitchRollToRef(yaw, tiltX, tiltZ, instQ);
+  instS.set(sx, sy, sz);
+  instT.set(x, y, z);
+  return Matrix.Compose(instS, instQ, instT);
 }
 

@@ -121,18 +121,34 @@ const TREE_DRAW_STEP = 2;
 /** Room around a tree for the view test: its crown is wider than its tile. */
 const TREE_RADIUS = 3;
 
-const TOP_PALETTE: Record<number, string[]> = {
-  [TILE_SAND]: ['#d8c08c', '#cdb282', '#ddc697', '#d2b886'],
-  [TILE_GRASS]: ['#6f8c46', '#69863f', '#76934c', '#64813b'],
-  [TILE_FOREST]: ['#526d37', '#4b6631', '#59753d', '#46602d'],
-  [TILE_HILL]: ['#7b8a4d', '#748346', '#829155', '#6d7c40'],
-  [TILE_ROCK]: ['#85847c', '#8d8c83', '#7d7c74', '#93928a'],
-  [TILE_DESERT]: ['#cfb27e', '#c7aa76', '#d5b988', '#c2a26d'],
-  [TILE_SNOW]: ['#eef4f6', '#e7eef1', '#f6fafb', '#e1e9ec'],
-  [TILE_WATER]: ['#4b665e', '#44615a', '#526d64', '#3f5a55'],
+const hexColors = (hexes: string[]): Color3[] => hexes.map((hex) => Color3.FromHexString(hex));
+const TOP_PALETTE: Record<number, Color3[]> = {
+  [TILE_SAND]: hexColors(['#d8c08c', '#cdb282', '#ddc697', '#d2b886']),
+  [TILE_GRASS]: hexColors(['#6f8c46', '#69863f', '#76934c', '#64813b']),
+  [TILE_FOREST]: hexColors(['#526d37', '#4b6631', '#59753d', '#46602d']),
+  [TILE_HILL]: hexColors(['#7b8a4d', '#748346', '#829155', '#6d7c40']),
+  [TILE_ROCK]: hexColors(['#85847c', '#8d8c83', '#7d7c74', '#93928a']),
+  [TILE_DESERT]: hexColors(['#cfb27e', '#c7aa76', '#d5b988', '#c2a26d']),
+  [TILE_SNOW]: hexColors(['#eef4f6', '#e7eef1', '#f6fafb', '#e1e9ec']),
+  [TILE_WATER]: hexColors(['#4b665e', '#44615a', '#526d64', '#3f5a55']),
 };
 
 const SOIL = '#6f573c';
+const SOIL_COLOR = Color3.FromHexString(SOIL);
+
+const C_NIGHT_ZENITH = Color3.FromHexString('#0a1322');
+const C_DAY_ZENITH = Color3.FromHexString('#5fa6d6');
+const C_NIGHT_HORIZON = Color3.FromHexString('#122032');
+const C_DAY_HORIZON = Color3.FromHexString('#d6e4dc');
+const C_DUSK_HORIZON = Color3.FromHexString('#f1ad73');
+const C_NIGHT_GROUND = Color3.FromHexString('#0a0f12');
+const C_DAY_GROUND = Color3.FromHexString('#47513c');
+const C_NIGHT_SUN = Color3.FromHexString('#ffb066');
+const C_DAY_SUN = Color3.FromHexString('#fff3dc');
+const C_NIGHT_AMBIENT = new Color3(0.12, 0.14, 0.2);
+const C_DAY_AMBIENT = new Color3(0.5, 0.5, 0.44);
+const C_NIGHT_HEMI = Color3.FromHexString('#26344c');
+const C_DAY_HEMI = Color3.FromHexString('#cfe0e2');
 
 function hashTile(x: number, y: number, salt = 0): number {
   let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(salt, 2246822519);
@@ -146,6 +162,20 @@ function clamp(v: number, a: number, b: number): number {
 
 function colorLerp(a: Color3, b: Color3, t: number): Color3 {
   return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
+}
+
+function lerpColor(out: Color3, a: Color3, b: Color3, t: number): Color3 {
+  out.r = a.r + (b.r - a.r) * t;
+  out.g = a.g + (b.g - a.g) * t;
+  out.b = a.b + (b.b - a.b) * t;
+  return out;
+}
+
+function scaleColor(out: Color3, a: Color3, s: number): Color3 {
+  out.r = a.r * s;
+  out.g = a.g * s;
+  out.b = a.b * s;
+  return out;
 }
 
 const WATER_VERTEX = `
@@ -222,18 +252,22 @@ void main() {
   vec3 sky = mix(uHorizon * 0.9, vec3(0.44, 0.64, 0.8), 0.28);
   col = mix(col, sky, clamp(fres, 0.0, 1.0) * 0.62);
 
-  vec3 L = normalize(uSunDir);
-  vec3 H = normalize(L + V);
-  float spec = pow(max(dot(n, H), 0.0), 150.0);
-  col += uSunColor * spec * 1.9 * uSunUp;
-  float sparkle = pow(max(dot(reflect(-L, n), V), 0.0), 40.0);
-  col += uSunColor * sparkle * 0.35 * step(0.55, vnoise(p * 6.0 + t * 0.35)) * uSunUp;
+  if (uSunUp > 0.0) {
+    vec3 L = normalize(uSunDir);
+    vec3 H = normalize(L + V);
+    float spec = pow(max(dot(n, H), 0.0), 150.0);
+    col += uSunColor * spec * 1.9 * uSunUp;
+    float sparkle = pow(max(dot(reflect(-L, n), V), 0.0), 40.0);
+    col += uSunColor * sparkle * 0.35 * step(0.55, vnoise(p * 6.0 + t * 0.35)) * uSunUp;
+  }
 
   float wob = 0.01 * sin(t * 1.6 + p.x * 2.3 + p.y * 1.7);
   float foam = 1.0 - smoothstep(0.015, 0.1 + wob, depth);
-  foam *= 0.6 + 0.4 * sin(t * 2.1 + p.x * 3.4 - p.y * 2.6);
-  foam *= smoothstep(0.3, 0.72, vnoise(p * 3.0 + vec2(t * 0.07, -t * 0.05)));
-  col = mix(col, vec3(0.93, 0.97, 0.95), clamp(foam, 0.0, 1.0) * 0.8);
+  if (foam > 0.0) {
+    foam *= 0.6 + 0.4 * sin(t * 2.1 + p.x * 3.4 - p.y * 2.6);
+    foam *= smoothstep(0.3, 0.72, vnoise(p * 3.0 + vec2(t * 0.07, -t * 0.05)));
+    col = mix(col, vec3(0.93, 0.97, 0.95), clamp(foam, 0.0, 1.0) * 0.8);
+  }
 
   float dist = length(uCamPos - vWorld);
   float fogF = 1.0 - exp(-pow(uFogDensity * dist, 2.0));
@@ -310,15 +344,17 @@ void main() {
   float spec = pow(max(dot(N, H), 0.0), 90.0);
   col += uSunColor * spec * 0.8 * uSunUp;
 
-  vec3 TL = uTorchPos - vWorld;
-  float td = max(length(TL), 1e-4);
-  float ta = clamp(1.0 - td / 9.0, 0.0, 1.0);
-  vec3 TN = TL / td;
-  vec3 THv = TN + V;
-  float tspec = 0.0;
-  if (dot(THv, THv) > 1e-6) tspec = pow(max(dot(N, normalize(THv)), 0.0), 60.0);
-  col += vec3(1.0, 0.66, 0.34) * ta * ta * uTorchPower * (0.14 + 0.5 * tspec) + vec3(0.9, 0.62, 0.32) * ta * ta * uTorchPower * 0.08;
-  col += vec3(1.0, 0.86, 0.58) * pow(pattern, 5.0) * ta * ta * uTorchPower * 0.35 * top;
+  if (uTorchPower > 0.0) {
+    vec3 TL = uTorchPos - vWorld;
+    float td = max(length(TL), 1e-4);
+    float ta = clamp(1.0 - td / 9.0, 0.0, 1.0);
+    vec3 TN = TL / td;
+    vec3 THv = TN + V;
+    float tspec = 0.0;
+    if (dot(THv, THv) > 1e-6) tspec = pow(max(dot(N, normalize(THv)), 0.0), 60.0);
+    col += vec3(1.0, 0.66, 0.34) * ta * ta * uTorchPower * (0.14 + 0.5 * tspec) + vec3(0.9, 0.62, 0.32) * ta * ta * uTorchPower * 0.08;
+    col += vec3(1.0, 0.86, 0.58) * pow(pattern, 5.0) * ta * ta * uTorchPower * 0.35 * top;
+  }
 
   float glint = pow(max(dot(reflect(-L, N), V), 0.0), 30.0);
   col += vec3(0.75, 0.92, 0.95) * glint * 0.18 * uSunUp;
@@ -458,7 +494,11 @@ export class Renderer3D {
 
   private chunks = new Map<string, ChunkRecord>();
   private lastTerrainVer = -1;
-  private lastWorldKey = '';
+  private lastWorldW = -1;
+  private lastWorldH = -1;
+  private lastWorldSeed = -1;
+  private lastWorldOx = 0;
+  private lastWorldOy = 0;
   private pickTiles = new Map<Mesh, { x: number; y: number }[]>();
   private treeParts = new Map<number, { parts: FallPart[]; y: number }>();
   private falls: FallRecord[] = [];
@@ -481,11 +521,16 @@ export class Renderer3D {
   private caveWaterMat!: ShaderMaterial;
   private caveWaterMesh: Mesh | null = null;
   private lastCaveWaterVer = -1;
-  private lastCaveWaterWorld = '';
+  private caveWorldW = -1;
+  private caveWorldH = -1;
+  private caveWorldSeed = -1;
+  private caveWorldOx = 0;
+  private caveWorldOy = 0;
   /** Streams and droplets at active water inflows. */
   private flowMat!: StandardMaterial;
   private flowVisuals = new Map<number, FlowVisual>();
   private flowSig = '';
+  private lastFlowsVer = -1;
   private canvasW = 0;
   private canvasH = 0;
 
@@ -503,6 +548,31 @@ export class Renderer3D {
   private avatars = new Map<string, AvatarRecord>();
   private structures = new Map<number, StructureVisual>();
   private fires = new Map<number, FireRecord>();
+  private readonly seenPlayers = new Set<string>();
+  private readonly seenStructures = new Set<number>();
+  private readonly litFires: FireRecord[] = [];
+  /** Reusable colours and vectors for the day/night update. */
+  private readonly day = {
+    zenith: new Color3(),
+    horizon: new Color3(),
+    warmHorizon: new Color3(),
+    ground: new Color3(),
+    sunCol: new Color3(),
+    fog: new Color3(),
+    fogA: new Color3(),
+    fogB: new Color3(),
+    ambient: new Color3(),
+    hemi: new Color3(),
+    hemiGround: new Color3(),
+    sunDir: new Vector3(),
+    vZenith: new Vector3(),
+    vHorizon: new Vector3(),
+    vGround: new Vector3(),
+    vSunDir: new Vector3(),
+    vSunColor: new Vector3(),
+    vFog: new Vector3(),
+    mapSize: new Vector2(),
+  };
 
   private highlight!: Mesh;
   private hoverTile!: Mesh;
@@ -542,6 +612,8 @@ export class Renderer3D {
     // Right-handed keeps the 3D compass aligned with the minimap: north is up
     // and east is right on screen when the camera is not turned.
     this.scene.useRightHandedSystem = true;
+    // The game picks with its own rays; the scene's pointer picking is unused.
+    this.scene.skipPointerMovePicking = true;
     this.scene.clearColor = new Color4(0.62, 0.74, 0.79, 1);
     this.scene.ambientColor = new Color3(0.42, 0.44, 0.4);
     this.scene.fogMode = Scene.FOGMODE_EXP2;
@@ -554,9 +626,8 @@ export class Renderer3D {
     this.terrainMat = new StandardMaterial('terrain', this.scene);
     this.terrainMat.diffuseColor = new Color3(1, 1, 1);
     this.terrainMat.specularColor = new Color3(0, 0, 0);
-    this.terrainMat.ambientColor = new Color3(1, 1, 1);
+    this.terrainMat.ambientColor = Color3.Black();
     this.terrainMat.backFaceCulling = false;
-        this.terrainMat.ambientColor = Color3.Black();
     // The scene has a hemisphere, a sun, a moon, a torch and three fire lights.
     // StandardMaterial binds only four lights by default, which left the fires dark.
     this.terrainMat.maxSimultaneousLights = 8;
@@ -1034,9 +1105,11 @@ export class Renderer3D {
   }
 
   /** One rule for the model and the hover label. */
-  private treeSpecies(node: NodeInfo): 'pine' | 'oak' | 'palm' {
+  private treeSpecies(
+    node: NodeInfo,
+    r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3),
+  ): 'pine' | 'oak' | 'palm' {
     const t = this.state.tiles[node.y * this.state.w + node.x];
-    const r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3);
     return t === TILE_SAND || (t === TILE_GRASS && r < 0.12) ? 'palm' : r < 0.5 ? 'pine' : 'oak';
   }
 
@@ -1109,6 +1182,13 @@ export class Renderer3D {
     return { x: 0, y: 0 };
   }
 
+  /** Tile and resource under the pointer, from one ray pick. */
+  pickTileAndNode(sx: number, sy: number): { tile: { x: number; y: number }; node: NodeInfo | null } | null {
+    const hit = this.pickAt(sx, sy);
+    if (!hit.tile) return null;
+    return { tile: hit.tile, node: this.state.nodeAt(hit.tile.x, hit.tile.y) ?? null };
+  }
+
   /** Tile under the crosshair, or null when the player looks at the sky. */
   centerTile(): { x: number; y: number } | null {
     return this.pickAt(this.canvas.clientWidth / 2, this.canvas.clientHeight / 2).tile;
@@ -1179,11 +1259,20 @@ export class Renderer3D {
   }
 
   private ensureTerrain(now: number): void {
-    const worldKey = `${this.state.w}x${this.state.h}:${this.state.seed}:${this.state.ox},${this.state.oy}`;
-    const worldChanged = worldKey !== this.lastWorldKey;
-    if (!worldChanged && this.state.terrainVer === this.lastTerrainVer) return;
-    this.lastWorldKey = worldKey;
-    this.lastTerrainVer = this.state.terrainVer;
+    const s = this.state;
+    const worldChanged =
+      s.w !== this.lastWorldW ||
+      s.h !== this.lastWorldH ||
+      s.seed !== this.lastWorldSeed ||
+      s.ox !== this.lastWorldOx ||
+      s.oy !== this.lastWorldOy;
+    if (!worldChanged && s.terrainVer === this.lastTerrainVer) return;
+    this.lastWorldW = s.w;
+    this.lastWorldH = s.h;
+    this.lastWorldSeed = s.seed;
+    this.lastWorldOx = s.ox;
+    this.lastWorldOy = s.oy;
+    this.lastTerrainVer = s.terrainVer;
 
     if (worldChanged) {
       for (const rec of this.chunks.values()) {
@@ -1230,11 +1319,14 @@ export class Renderer3D {
     const w = this.state.w;
     const h = this.state.h;
     if (!w || !h) return;
-    let count = 0;
-    for (let i = 0; i < this.state.cuts.length; i++) if ((this.state.cuts[i] ?? 0) < 0) count++;
+    const cutTiles: number[] = [];
+    for (let i = 0; i < this.state.cuts.length; i++) {
+      if ((this.state.cuts[i] ?? 0) < 0) cutTiles.push(i);
+    }
+    const count = cutTiles.length;
     if (!this.mounds) {
       const mat = new StandardMaterial('soil-blocks', this.scene);
-      mat.diffuseColor = Color3.FromHexString(SOIL).scale(1.05);
+      mat.diffuseColor = SOIL_COLOR.scale(1.05);
       mat.specularColor = new Color3(0.04, 0.04, 0.04);
       mat.ambientColor = Color3.Black();
       mat.maxSimultaneousLights = 8;
@@ -1251,16 +1343,15 @@ export class Renderer3D {
     if (!count) return;
     const data = new Float32Array(count * 16);
     let k = 0;
-    for (let i = 0; i < this.state.cuts.length; i++) {
+    for (const i of cutTiles) {
       const cut = this.state.cuts[i] ?? 0;
-      if (cut >= 0 || k >= count) continue;
       const x = i % w;
       const y = (i / w) | 0;
       const top = elevationY(this.state.heights[i] ?? SEA_LEVEL);
       const bottom = top + cut * DIG_STEP * H_SCALE;
       const height = Math.max(0.06, top - bottom + 0.03);
       const m = instanceMatrix(x + 0.5, (top + bottom) / 2, y + 0.5, 0, 1, height, 1);
-      data.set(m.asArray(), k * 16);
+      m.copyToArray(data, k * 16);
       k++;
     }
     this.mounds.thinInstanceSetBuffer('matrix', data, 16, false);
@@ -1295,12 +1386,10 @@ export class Renderer3D {
 
   private tileColor(t: number, tx: number, ty: number, dug: number): Color3 {
     const list = TOP_PALETTE[t] ?? TOP_PALETTE[TILE_GRASS];
-    const base = list[(hashTile(tx, ty, 7) * list.length) | 0];
-    let c = Color3.FromHexString(base);
+    const c = list[(hashTile(tx, ty, 7) * list.length) | 0];
     if (dug > 0 && t !== TILE_WATER) {
-      const soil = Color3.FromHexString(SOIL);
       const k = Math.min(0.75, 0.2 + dug * 0.15);
-      c = colorLerp(c, soil, k);
+      return colorLerp(c, SOIL_COLOR, k);
     }
     return c;
   }
@@ -1308,27 +1397,6 @@ export class Renderer3D {
   /** Height at a tile corner. Neighbouring chunks sample the same value. */
   private cornerHeight(gx: number, gy: number): number {
     return cornerY(this.state.heights, this.state.w, this.state.h, gx, gy);
-  }
-
-  /** Colour at a tile corner: the average of the four ground tiles that meet. */
-  private cornerColor(gx: number, gy: number): Color3 {
-    const w = this.state.w;
-    const h = this.state.h;
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    for (let dy = -1; dy <= 0; dy++) {
-      for (let dx = -1; dx <= 0; dx++) {
-        const tx = clamp(gx + dx, 0, w - 1);
-        const ty = clamp(gy + dy, 0, h - 1);
-        const i = ty * w + tx;
-        const c = this.tileColor(this.state.tiles[i] ?? TILE_GRASS, tx, ty, this.state.cuts[i] ?? 0);
-        r += c.r;
-        g += c.g;
-        b += c.b;
-      }
-    }
-    return new Color3(r / 4, g / 4, b / 4);
   }
 
   private buildChunk(cx: number, cy: number): Mesh {
@@ -1349,18 +1417,76 @@ export class Renderer3D {
         SEA_LEVEL,
       );
 
-    const normalAt = (gx: number, gy: number): Vector3 =>
-      new Vector3(
-        this.cornerHeight(gx - 1, gy) - this.cornerHeight(gx + 1, gy),
-        2,
-        this.cornerHeight(gx, gy - 1) - this.cornerHeight(gx, gy + 1),
-      ).normalize();
+    // Cache the heights, normals and corner colours of this chunk once.
+    // Without this every shared corner was sampled and coloured four times.
+    const gx0 = x0 - 1;
+    const gy0 = y0 - 1;
+    const gw = x1 - x0 + 3;
+    const gh = y1 - y0 + 3;
+    const heights = new Float64Array(gw * gh);
+    const hIndex = (gx: number, gy: number): number => (gy - gy0) * gw + (gx - gx0);
+    for (let gy = gy0; gy < gy0 + gh; gy++) {
+      for (let gx = gx0; gx < gx0 + gw; gx++) {
+        heights[hIndex(gx, gy)] = this.cornerHeight(gx, gy);
+      }
+    }
+    const cornerH = (gx: number, gy: number): number => heights[hIndex(gx, gy)];
+    const nxs = new Float64Array(gw * gh);
+    const nys = new Float64Array(gw * gh);
+    const nzs = new Float64Array(gw * gh);
+    for (let gy = y0; gy <= y1; gy++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        const nx = cornerH(gx - 1, gy) - cornerH(gx + 1, gy);
+        const nz = cornerH(gx, gy - 1) - cornerH(gx, gy + 1);
+        const inv = 1 / Math.sqrt(nx * nx + 4 + nz * nz);
+        const ni = hIndex(gx, gy);
+        nxs[ni] = nx * inv;
+        nys[ni] = 2 * inv;
+        nzs[ni] = nz * inv;
+      }
+    }
+    const cw = x1 - x0 + 1;
+    const ch = y1 - y0 + 1;
+    const cornerRgb = new Float64Array(cw * ch * 3);
+    const cIndex = (gx: number, gy: number): number => ((gy - y0) * cw + (gx - x0)) * 3;
+    for (let gy = y0; gy <= y1; gy++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        for (let dy = -1; dy <= 0; dy++) {
+          for (let dx = -1; dx <= 0; dx++) {
+            const tx = clamp(gx + dx, 0, w - 1);
+            const ty = clamp(gy + dy, 0, h - 1);
+            const i = ty * w + tx;
+            const c = this.tileColor(this.state.tiles[i] ?? TILE_GRASS, tx, ty, this.state.cuts[i] ?? 0);
+            r += c.r;
+            g += c.g;
+            b += c.b;
+          }
+        }
+        const ci = cIndex(gx, gy);
+        cornerRgb[ci] = r / 4;
+        cornerRgb[ci + 1] = g / 4;
+        cornerRgb[ci + 2] = b / 4;
+      }
+    }
 
-    const pushVertex = (x: number, y: number, z: number, n: Vector3, c: Color3): number => {
+    const pushVertex = (
+      x: number,
+      y: number,
+      z: number,
+      nx: number,
+      ny: number,
+      nz: number,
+      r: number,
+      g: number,
+      b: number,
+    ): number => {
       const index = positions.length / 3;
       positions.push(x, y, z);
-      normals.push(n.x, n.y, n.z);
-      colors.push(c.r, c.g, c.b, 1);
+      normals.push(nx, ny, nz);
+      colors.push(r, g, b, 1);
       return index;
     };
 
@@ -1370,23 +1496,29 @@ export class Renderer3D {
         const t = this.state.tiles[i] ?? TILE_GRASS;
         const top = this.tileColor(t, tx, ty, this.state.cuts[i] ?? 0);
 
-        const c00 = this.cornerColor(tx, ty);
-        const c10 = this.cornerColor(tx + 1, ty);
-        const c11 = this.cornerColor(tx + 1, ty + 1);
-        const c01 = this.cornerColor(tx, ty + 1);
-        const y00 = this.cornerHeight(tx, ty);
-        const y10 = this.cornerHeight(tx + 1, ty);
-        const y11 = this.cornerHeight(tx + 1, ty + 1);
-        const y01 = this.cornerHeight(tx, ty + 1);
+        const y00 = cornerH(tx, ty);
+        const y10 = cornerH(tx + 1, ty);
+        const y11 = cornerH(tx + 1, ty + 1);
+        const y01 = cornerH(tx, ty + 1);
 
         // One centre vertex per tile keeps the tile height exact for trees and
         // buildings, while the shared corners make a continuous surface.
         const centerY = (y00 + y10 + y11 + y01) / 4;
-        const centerN = new Vector3(
-          at(tx - 1, ty) - at(tx + 1, ty),
-          2,
-          at(tx, ty - 1) - at(tx, ty + 1),
-        ).normalize();
+        const cnx = at(tx - 1, ty) - at(tx + 1, ty);
+        const cnz = at(tx, ty - 1) - at(tx, ty + 1);
+        const cInv = 1 / Math.sqrt(cnx * cnx + 4 + cnz * cnz);
+        const cxN = cnx * cInv;
+        const cyN = 2 * cInv;
+        const czN = cnz * cInv;
+
+        const c00 = cIndex(tx, ty);
+        const c10 = cIndex(tx + 1, ty);
+        const c11 = cIndex(tx + 1, ty + 1);
+        const c01 = cIndex(tx, ty + 1);
+        const n00 = hIndex(tx, ty);
+        const n10 = hIndex(tx + 1, ty);
+        const n11 = hIndex(tx + 1, ty + 1);
+        const n01 = hIndex(tx, ty + 1);
 
         // Dug cells cut holes in the ground where they cross it. The cut is
         // exact: the pieces of the fan inside a dug box are dropped, so a
@@ -1398,19 +1530,27 @@ export class Renderer3D {
           Math.max(y00, y10, y11, y01),
         );
         if (boxes.length) {
-          const n00 = normalAt(tx, ty);
-          const n10 = normalAt(tx + 1, ty);
-          const n11 = normalAt(tx + 1, ty + 1);
-          const n01 = normalAt(tx, ty + 1);
           const cv = makeVertex(
             tx + 0.5, centerY, ty + 0.5,
-            centerN.x, centerN.y, centerN.z,
+            cxN, cyN, czN,
             top.r, top.g, top.b,
           );
-          const v00 = makeVertex(tx, y00, ty, n00.x, n00.y, n00.z, c00.r, c00.g, c00.b);
-          const v10 = makeVertex(tx + 1, y10, ty, n10.x, n10.y, n10.z, c10.r, c10.g, c10.b);
-          const v11 = makeVertex(tx + 1, y11, ty + 1, n11.x, n11.y, n11.z, c11.r, c11.g, c11.b);
-          const v01 = makeVertex(tx, y01, ty + 1, n01.x, n01.y, n01.z, c01.r, c01.g, c01.b);
+          const v00 = makeVertex(
+            tx, y00, ty, nxs[n00], nys[n00], nzs[n00],
+            cornerRgb[c00], cornerRgb[c00 + 1], cornerRgb[c00 + 2],
+          );
+          const v10 = makeVertex(
+            tx + 1, y10, ty, nxs[n10], nys[n10], nzs[n10],
+            cornerRgb[c10], cornerRgb[c10 + 1], cornerRgb[c10 + 2],
+          );
+          const v11 = makeVertex(
+            tx + 1, y11, ty + 1, nxs[n11], nys[n11], nzs[n11],
+            cornerRgb[c11], cornerRgb[c11 + 1], cornerRgb[c11 + 2],
+          );
+          const v01 = makeVertex(
+            tx, y01, ty + 1, nxs[n01], nys[n01], nzs[n01],
+            cornerRgb[c01], cornerRgb[c01 + 1], cornerRgb[c01 + 2],
+          );
           const tris: Poly[] = [
             [cv, v00, v10],
             [cv, v10, v11],
@@ -1433,11 +1573,25 @@ export class Renderer3D {
           continue;
         }
 
-        const ci = pushVertex(tx + 0.5, centerY, ty + 0.5, centerN, top);
-        const i00 = pushVertex(tx, y00, ty, normalAt(tx, ty), c00);
-        const i10 = pushVertex(tx + 1, y10, ty, normalAt(tx + 1, ty), c10);
-        const i11 = pushVertex(tx + 1, y11, ty + 1, normalAt(tx + 1, ty + 1), c11);
-        const i01 = pushVertex(tx, y01, ty + 1, normalAt(tx, ty + 1), c01);
+        const ci = pushVertex(
+          tx + 0.5, centerY, ty + 0.5, cxN, cyN, czN, top.r, top.g, top.b,
+        );
+        const i00 = pushVertex(
+          tx, y00, ty, nxs[n00], nys[n00], nzs[n00],
+          cornerRgb[c00], cornerRgb[c00 + 1], cornerRgb[c00 + 2],
+        );
+        const i10 = pushVertex(
+          tx + 1, y10, ty, nxs[n10], nys[n10], nzs[n10],
+          cornerRgb[c10], cornerRgb[c10 + 1], cornerRgb[c10 + 2],
+        );
+        const i11 = pushVertex(
+          tx + 1, y11, ty + 1, nxs[n11], nys[n11], nzs[n11],
+          cornerRgb[c11], cornerRgb[c11 + 1], cornerRgb[c11 + 2],
+        );
+        const i01 = pushVertex(
+          tx, y01, ty + 1, nxs[n01], nys[n01], nzs[n01],
+          cornerRgb[c01], cornerRgb[c01 + 1], cornerRgb[c01 + 2],
+        );
         indices.push(
           ci, i00, i10,
           ci, i10, i11,
@@ -1564,14 +1718,24 @@ export class Renderer3D {
 
   /** Rebuilds the transparent water volume inside flooded cave cells. */
   private ensureCaveWater(): void {
-    const worldKey = `${this.state.w}x${this.state.h}:${this.state.seed}:${this.state.ox},${this.state.oy}`;
-    if (this.state.waterVer === this.lastCaveWaterVer && worldKey === this.lastCaveWaterWorld) return;
-    this.lastCaveWaterVer = this.state.waterVer;
-    this.lastCaveWaterWorld = worldKey;
+    const s = this.state;
+    const worldChanged =
+      s.w !== this.caveWorldW ||
+      s.h !== this.caveWorldH ||
+      s.seed !== this.caveWorldSeed ||
+      s.ox !== this.caveWorldOx ||
+      s.oy !== this.caveWorldOy;
+    if (s.waterVer === this.lastCaveWaterVer && !worldChanged) return;
+    this.lastCaveWaterVer = s.waterVer;
+    this.caveWorldW = s.w;
+    this.caveWorldH = s.h;
+    this.caveWorldSeed = s.seed;
+    this.caveWorldOx = s.ox;
+    this.caveWorldOy = s.oy;
     this.caveWaterMesh?.dispose();
     this.caveWaterMesh = null;
-    const w = this.state.w;
-    const h = this.state.h;
+    const w = s.w;
+    const h = s.h;
     if (!w || !h || !this.state.water.size) return;
     const positions: number[] = [];
     const normals: number[] = [];
@@ -1674,6 +1838,8 @@ export class Renderer3D {
 
   /** Creates and removes stream meshes and droplets for active inflows. */
   private syncWaterFlows(): void {
+    if (this.state.flowsVer === this.lastFlowsVer) return;
+    this.lastFlowsVer = this.state.flowsVer;
     const flows = [...this.state.flows.values()];
     const sig = flows
       .map(
@@ -1774,22 +1940,28 @@ export class Renderer3D {
       if (d >= 9) continue;
       const x = i % w;
       const y = (i / w) | 0;
-      const next: number[] = [];
-      if (x > 0) next.push(i - 1);
-      if (x < w - 1) next.push(i + 1);
-      if (y > 0) next.push(i - w);
-      if (y < h - 1) next.push(i + w);
-      for (const j of next) {
-        if (dist[j] !== -1) continue;
-        dist[j] = d + 1;
-        queue.push(j);
+      if (x > 0 && dist[i - 1] === -1) {
+        dist[i - 1] = d + 1;
+        queue.push(i - 1);
+      }
+      if (x < w - 1 && dist[i + 1] === -1) {
+        dist[i + 1] = d + 1;
+        queue.push(i + 1);
+      }
+      if (y > 0 && dist[i - w] === -1) {
+        dist[i - w] = d + 1;
+        queue.push(i - w);
+      }
+      if (y < h - 1 && dist[i + w] === -1) {
+        dist[i + w] = d + 1;
+        queue.push(i + w);
       }
     }
     // Soften the distance field: a hard 1-tile step made the foam look like
     // square patches instead of a line that follows the beach.
     let field = new Float32Array(n);
     for (let i = 0; i < n; i++) field[i] = dist[i] < 0 ? 9 : Math.min(9, dist[i]);
-    const tmp = new Float32Array(n);
+    let tmp = new Float32Array(n);
     for (let pass = 0; pass < 2; pass++) {
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
@@ -1807,7 +1979,9 @@ export class Renderer3D {
           tmp[y * w + x] = sum / count;
         }
       }
-      field = tmp.slice();
+      const swap = field;
+      field = tmp;
+      tmp = swap;
     }
     const data = new Uint8Array(n * 4);
     for (let i = 0; i < n; i++) {
@@ -1921,7 +2095,7 @@ export class Renderer3D {
         tiles.set(mesh, list);
       }
       const index = arr.length / 16;
-      arr.push(...m.asArray());
+      m.copyToArray(arr, arr.length);
       list[index] = tile;
       return index;
     };
@@ -1933,20 +2107,19 @@ export class Renderer3D {
       const tx = node.x;
       const ty = node.y;
       if (tx < 0 || ty < 0 || tx >= this.state.w || ty >= this.state.h) continue;
-      const y = this.tileY(tx, ty);
-      const tile = { x: tx, y: ty };
       const cx = tx + 0.5;
       const cz = ty + 0.5;
-      const r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3);
-      const r2 = hashTile((node.id / 31) | 0, node.id & 0xffff, 5);
-      const yaw = r2 * Math.PI * 2;
-
       if (node.type === 'tree') {
         const dx = cx - focusX;
         const dz = cz - focusZ;
         if (dx * dx + dz * dz > reach) continue;
-        if (!inView(cx, y + 2, cz)) continue;
       }
+      const y = this.tileY(tx, ty);
+      if (node.type === 'tree' && !inView(cx, y + 2, cz)) continue;
+      const tile = { x: tx, y: ty };
+      const r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3);
+      const r2 = hashTile((node.id / 31) | 0, node.id & 0xffff, 5);
+      const yaw = r2 * Math.PI * 2;
 
       if (node.gone) {
         if (node.type === 'tree') {
@@ -1958,7 +2131,7 @@ export class Renderer3D {
 
       switch (node.type) {
         case 'tree': {
-          const species = this.treeSpecies(node);
+          const species = this.treeSpecies(node, r);
           const parts: FallPart[] = [];
           const tree =
             species === 'pine'
@@ -2101,7 +2274,8 @@ export class Renderer3D {
   // ---------- players ----------
 
   private syncPlayers(dt: number, now: number): void {
-    const seen = new Set<string>();
+    const seen = this.seenPlayers;
+    seen.clear();
     for (const p of this.state.players.values()) {
       seen.add(p.id);
       let rec = this.avatars.get(p.id);
@@ -2138,27 +2312,34 @@ export class Renderer3D {
         rec.lastBoat = p.boat;
       }
 
-      const target = new Vector3(p.x, p.alt, p.y);
-      if (Math.hypot(rec.pos.x - target.x, rec.pos.z - target.z) > 4) {
+      const tx = p.x;
+      const ty = p.alt;
+      const tz = p.y;
+      if (Math.hypot(rec.pos.x - tx, rec.pos.z - tz) > 4) {
         // Respawn or teleport: do not glide across the map. A fall from a tall
         // block stays a normal move: only the map position decides this.
-        rec.pos.copyFrom(target);
-        rec.segStart.copyFrom(target);
-        rec.goal.copyFrom(target);
+        rec.pos.set(tx, ty, tz);
+        rec.segStart.set(tx, ty, tz);
+        rec.goal.set(tx, ty, tz);
         rec.segAt = now;
         rec.lastNetAt = now;
-      } else if (Vector3.Distance(rec.goal, target) > 1e-4) {
-        // Server positions arrive at 15 Hz. Move from the current visual pose to
-        // the new position over the measured packet interval. A plain Lerp stops
-        // between packets, which made the first-person camera stutter.
-        rec.segStart.copyFrom(rec.pos);
-        rec.goal.copyFrom(target);
-        rec.segAt = now;
-        rec.segMs = Math.max(45, Math.min(110, now - rec.lastNetAt));
-        rec.lastNetAt = now;
+      } else {
+        const gx = rec.goal.x - tx;
+        const gy = rec.goal.y - ty;
+        const gz = rec.goal.z - tz;
+        if (gx * gx + gy * gy + gz * gz > 1e-8) {
+          // Server positions arrive at 15 Hz. Move from the current visual pose
+          // to the new position over the measured packet interval. A plain Lerp
+          // stops between packets, which made the first-person camera stutter.
+          rec.segStart.copyFrom(rec.pos);
+          rec.goal.set(tx, ty, tz);
+          rec.segAt = now;
+          rec.segMs = Math.max(45, Math.min(110, now - rec.lastNetAt));
+          rec.lastNetAt = now;
+        }
       }
       const t = Math.max(0, Math.min(1, (now - rec.segAt) / rec.segMs));
-      rec.pos.copyFrom(Vector3.Lerp(rec.segStart, rec.goal, t));
+      Vector3.LerpToRef(rec.segStart, rec.goal, t, rec.pos);
       if (p.id === this.state.youId) {
         // The local body jumps and falls at once, without waiting for a packet.
         if (this.localAir) {
@@ -2297,7 +2478,8 @@ export class Renderer3D {
   // ---------- structures ----------
 
   private syncStructures(now: number): void {
-    const seen = new Set<number>();
+    const seen = this.seenStructures;
+    seen.clear();
     for (const st of this.state.structures.values()) {
       seen.add(st.id);
       let node = this.structures.get(st.id);
@@ -2381,9 +2563,13 @@ export class Renderer3D {
     }
 
     // Pool of warm lights: only the closest three fires light the scene.
-    const lit = [...this.fires.values()].filter((f) => f.lit);
-    const origin = this.cam.target;
-    lit.sort((a, b) => Vector3.DistanceSquared(a.pos, origin) - Vector3.DistanceSquared(b.pos, origin));
+    const lit = this.litFires;
+    lit.length = 0;
+    for (const fire of this.fires.values()) if (fire.lit) lit.push(fire);
+    if (lit.length > 1) {
+      const origin = this.cam.target;
+      lit.sort((a, b) => Vector3.DistanceSquared(a.pos, origin) - Vector3.DistanceSquared(b.pos, origin));
+    }
     for (let i = 0; i < this.fireLights.length; i++) {
       const light = this.fireLights[i];
       const f = lit[i];
@@ -2531,42 +2717,57 @@ export class Renderer3D {
     const gold = clamp(1 - Math.abs(elev) / 0.5, 0, 1);
     const dayF = 1 - night;
     const sunUp = clamp(elev * 3, 0, 1);
+    const d = this.day;
 
-    const sunDir = new Vector3(
-      Math.cos(ang) * 0.85,
-      Math.max(-0.35, elev),
-      0.45,
-    ).normalize();
+    d.sunDir.set(Math.cos(ang) * 0.85, Math.max(-0.35, elev), 0.45).normalize();
+    lerpColor(d.zenith, C_NIGHT_ZENITH, C_DAY_ZENITH, dayF);
+    lerpColor(d.horizon, C_NIGHT_HORIZON, C_DAY_HORIZON, dayF);
+    lerpColor(d.warmHorizon, d.horizon, C_DUSK_HORIZON, gold * (1 - night) * 0.9);
+    lerpColor(d.ground, C_NIGHT_GROUND, C_DAY_GROUND, dayF);
+    lerpColor(d.sunCol, C_NIGHT_SUN, C_DAY_SUN, 1 - gold);
+    scaleColor(d.fogA, d.horizon, 0.55);
+    scaleColor(d.fogB, d.warmHorizon, 0.92);
+    lerpColor(d.fog, d.fogA, d.fogB, 0.6);
 
-    const zenith = colorLerp(Color3.FromHexString('#0a1322'), Color3.FromHexString('#5fa6d6'), dayF);
-    const horizon = colorLerp(Color3.FromHexString('#122032'), Color3.FromHexString('#d6e4dc'), dayF);
-    const warmHorizon = colorLerp(horizon, Color3.FromHexString('#f1ad73'), gold * (1 - night) * 0.9);
-    const ground = colorLerp(Color3.FromHexString('#0a0f12'), Color3.FromHexString('#47513c'), dayF);
-    const sunCol = colorLerp(Color3.FromHexString('#ffb066'), Color3.FromHexString('#fff3dc'), 1 - gold);
-    const fog = colorLerp(horizon.scale(0.55), warmHorizon.scale(0.92), 0.6);
-
-    this.scene.clearColor = new Color4(fog.r, fog.g, fog.b, 1);
-    this.scene.fogColor = fog;
+    const clear = this.scene.clearColor;
+    clear.r = d.fog.r;
+    clear.g = d.fog.g;
+    clear.b = d.fog.b;
+    clear.a = 1;
+    this.scene.fogColor = d.fog;
     this.scene.fogDensity = 0.0032 + night * 0.0016;
-    this.scene.ambientColor = colorLerp(new Color3(0.12, 0.14, 0.2), new Color3(0.5, 0.5, 0.44), dayF);
+    lerpColor(d.ambient, C_NIGHT_AMBIENT, C_DAY_AMBIENT, dayF);
+    this.scene.ambientColor = d.ambient;
 
-    this.sun.direction = sunDir.negate();
-    this.sun.position = this.cam.target.add(sunDir.scale(70));
+    this.sun.direction.set(-d.sunDir.x, -d.sunDir.y, -d.sunDir.z);
+    this.sun.position.set(
+      this.cam.target.x + d.sunDir.x * 70,
+      this.cam.target.y + d.sunDir.y * 70,
+      this.cam.target.z + d.sunDir.z * 70,
+    );
     this.sun.intensity = sunUp * 1.65;
-    this.sun.diffuse = sunCol;
-    this.sun.specular = sunCol;
-    this.moon.direction = sunDir;
+    this.sun.diffuse = d.sunCol;
+    this.sun.specular = d.sunCol;
+    this.moon.direction.copyFrom(d.sunDir);
     this.moon.intensity = night * 0.35;
     this.hemi.intensity = 0.16 + dayF * 0.28;
-    this.hemi.diffuse = colorLerp(Color3.FromHexString('#26344c'), Color3.FromHexString('#cfe0e2'), dayF);
-    this.hemi.groundColor = ground.scale(0.45);
+    lerpColor(d.hemi, C_NIGHT_HEMI, C_DAY_HEMI, dayF);
+    this.hemi.diffuse = d.hemi;
+    scaleColor(d.hemiGround, d.ground, 0.45);
+    this.hemi.groundColor = d.hemiGround;
     this.glow.intensity = 0.5 + night * 0.55;
 
-    this.skyMat.setVector3('uZenith', new Vector3(zenith.r, zenith.g, zenith.b));
-    this.skyMat.setVector3('uHorizon', new Vector3(warmHorizon.r, warmHorizon.g, warmHorizon.b));
-    this.skyMat.setVector3('uGround', new Vector3(ground.r, ground.g, ground.b));
-    this.skyMat.setVector3('uSunDir', new Vector3(sunDir.x, sunDir.y, sunDir.z));
-    this.skyMat.setVector3('uSunColor', new Vector3(sunCol.r, sunCol.g, sunCol.b));
+    d.vZenith.set(d.zenith.r, d.zenith.g, d.zenith.b);
+    d.vHorizon.set(d.warmHorizon.r, d.warmHorizon.g, d.warmHorizon.b);
+    d.vGround.set(d.ground.r, d.ground.g, d.ground.b);
+    d.vSunDir.set(d.sunDir.x, d.sunDir.y, d.sunDir.z);
+    d.vSunColor.set(d.sunCol.r, d.sunCol.g, d.sunCol.b);
+    d.vFog.set(d.fog.r, d.fog.g, d.fog.b);
+    this.skyMat.setVector3('uZenith', d.vZenith);
+    this.skyMat.setVector3('uHorizon', d.vHorizon);
+    this.skyMat.setVector3('uGround', d.vGround);
+    this.skyMat.setVector3('uSunDir', d.vSunDir);
+    this.skyMat.setVector3('uSunColor', d.vSunColor);
     this.skyMat.setFloat('uNight', night);
     this.skyMat.setFloat('uTime', now * 0.001);
 
@@ -2575,26 +2776,29 @@ export class Renderer3D {
       this.waterMat.setMatrix('viewProjection', this.scene.getTransformMatrix());
       this.waterMat.setFloat('uTime', now * 0.001);
       this.waterMat.setVector3('uCamPos', this.cam.position);
-      this.waterMat.setVector3('uSunDir', new Vector3(sunDir.x, sunDir.y, sunDir.z));
-      this.waterMat.setVector3('uSunColor', new Vector3(sunCol.r, sunCol.g, sunCol.b));
+      this.waterMat.setVector3('uSunDir', d.vSunDir);
+      this.waterMat.setVector3('uSunColor', d.vSunColor);
       this.waterMat.setFloat('uSunUp', sunUp);
-      this.waterMat.setVector3('uHorizon', new Vector3(warmHorizon.r, warmHorizon.g, warmHorizon.b));
-      this.waterMat.setVector3('uFogColor', new Vector3(fog.r, fog.g, fog.b));
+      this.waterMat.setVector3('uHorizon', d.vHorizon);
+      this.waterMat.setVector3('uFogColor', d.vFog);
       this.waterMat.setFloat('uFogDensity', this.scene.fogDensity);
-      this.waterMat.setVector2('uMapSize', new Vector2(this.state.w, this.state.h));
+      d.mapSize.set(this.state.w, this.state.h);
+      this.waterMat.setVector2('uMapSize', d.mapSize);
       this.waterMat.setTexture('uDepth', this.depthTex);
     }
-    this.caveWaterMat.setMatrix('world', Matrix.Identity());
-    this.caveWaterMat.setMatrix('viewProjection', this.scene.getTransformMatrix());
-    this.caveWaterMat.setFloat('uTime', now * 0.001);
-    this.caveWaterMat.setVector3('uCamPos', this.cam.position);
-    this.caveWaterMat.setVector3('uSunDir', new Vector3(sunDir.x, sunDir.y, sunDir.z));
-    this.caveWaterMat.setVector3('uSunColor', new Vector3(sunCol.r, sunCol.g, sunCol.b));
-    this.caveWaterMat.setFloat('uSunUp', sunUp);
-    this.caveWaterMat.setVector3('uHorizon', new Vector3(warmHorizon.r, warmHorizon.g, warmHorizon.b));
-    this.caveWaterMat.setVector3('uFogColor', new Vector3(fog.r, fog.g, fog.b));
-    this.caveWaterMat.setFloat('uFogDensity', this.scene.fogDensity);
-    this.caveWaterMat.setVector3('uTorchPos', this.torchLight.position);
-    this.caveWaterMat.setFloat('uTorchPower', Math.min(1.6, this.torchLight.intensity / 3));
+    if (this.caveWaterMesh) {
+      this.caveWaterMat.setMatrix('world', Matrix.Identity());
+      this.caveWaterMat.setMatrix('viewProjection', this.scene.getTransformMatrix());
+      this.caveWaterMat.setFloat('uTime', now * 0.001);
+      this.caveWaterMat.setVector3('uCamPos', this.cam.position);
+      this.caveWaterMat.setVector3('uSunDir', d.vSunDir);
+      this.caveWaterMat.setVector3('uSunColor', d.vSunColor);
+      this.caveWaterMat.setFloat('uSunUp', sunUp);
+      this.caveWaterMat.setVector3('uHorizon', d.vHorizon);
+      this.caveWaterMat.setVector3('uFogColor', d.vFog);
+      this.caveWaterMat.setFloat('uFogDensity', this.scene.fogDensity);
+      this.caveWaterMat.setVector3('uTorchPos', this.torchLight.position);
+      this.caveWaterMat.setFloat('uTorchPower', Math.min(1.6, this.torchLight.intensity / 3));
+    }
   }
 }

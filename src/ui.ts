@@ -94,6 +94,7 @@ export class UI {
   private helpModal = document.getElementById('help') as HTMLElement;
 
   private hotbarSig = '<init>';
+  private playersSig = '<init>';
   private panelSig = '';
   private miniTerrain: HTMLCanvasElement | null = null;
   private miniTerrainKey = '';
@@ -336,6 +337,10 @@ export class UI {
 
   private renderPlayers(): void {
     const s = this.game.state;
+    let sig = `${s.youId}|`;
+    for (const p of s.players.values()) sig += `${p.id}:${p.name}:${p.color}|`;
+    if (sig === this.playersSig) return;
+    this.playersSig = sig;
     this.playersEl.innerHTML = '';
     for (const p of s.players.values()) {
       const span = h('span');

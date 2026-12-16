@@ -42,11 +42,15 @@ export class ClientState {
   water = new Map<number, number>();
   /** Active water inflows, by id. */
   flows = new Map<number, WaterFlowInfo>();
+  /** Goes up when the flow list is replaced. */
+  flowsVer = 0;
   /** Goes up when cave water changes: the render rebuilds the cave water mesh. */
   waterVer = 0;
   /** Goes up when the ground changes: the render rebuilds shadow, colors and mesh. */
   terrainVer = 0;
   nodes = new Map<number, NodeInfo>();
+  /** Node lookup by tile index, so hover and clicks do not scan every node. */
+  private nodeTiles = new Map<number, NodeInfo>();
   structures = new Map<number, StructureInfo>();
   players = new Map<string, PlayerInfo>();
   inv: Inventory = {};
@@ -76,9 +80,11 @@ export class ClientState {
     this.dug = (m.dug ?? new Array<number>(m.w * m.h).fill(0)).map((v) => cleanDug(v));
     this.water = new Map((m.water ?? []).map(([key, a]) => [key, a]));
     this.flows = new Map((m.flows ?? []).map((f) => [f.id, f]));
+    this.flowsVer++;
     this.waterVer++;
     this.terrainVer++;
     this.nodes = new Map(m.nodes.map((n) => [n.id, n]));
+    this.rebuildNodeTiles();
     this.structures = new Map(m.structures.map((s) => [s.id, s]));
     this.players = new Map(m.players.map((p) => [p.id, p]));
     this.inv = { ...m.inv };
@@ -104,6 +110,7 @@ export class ClientState {
           if (this.treeCuts.length > 64) this.treeCuts.shift();
         }
         this.nodes.set(n.id, n);
+        if (this.w) this.nodeTiles.set(n.y * this.w + n.x, n);
       }
     if (m.terrain?.length) {
       for (const e of m.terrain) {
@@ -121,7 +128,10 @@ export class ClientState {
       }
       this.waterVer++;
     }
-    if (m.flows) this.flows = new Map(m.flows.map((f) => [f.id, f]));
+    if (m.flows) {
+      this.flows = new Map(m.flows.map((f) => [f.id, f]));
+      this.flowsVer++;
+    }
     if (m.structures) for (const s of m.structures) this.structures.set(s.id, s);
     if (m.removed) for (const id of m.removed) this.structures.delete(id);
     if (m.inv) this.inv = m.inv;
@@ -171,6 +181,7 @@ export class ClientState {
     // The server sends the full wet-cell list in the same tick as the grown map.
     this.water = new Map();
     this.flows = new Map();
+    this.flowsVer++;
     this.waterVer++;
     // Resources: keep what was already gathered and add the new band.
     const nodes = new Map<number, NodeInfo>();
@@ -187,6 +198,7 @@ export class ClientState {
       nodes.set(n.id, n);
     }
     this.nodes = nodes;
+    this.rebuildNodeTiles();
     for (const s of this.structures.values()) {
       s.x += addL;
       s.y += addT;
@@ -209,9 +221,15 @@ export class ClientState {
     return this.players.get(this.youId);
   }
 
+  private rebuildNodeTiles(): void {
+    this.nodeTiles.clear();
+    if (!this.w) return;
+    for (const n of this.nodes.values()) this.nodeTiles.set(n.y * this.w + n.x, n);
+  }
+
   nodeAt(tx: number, ty: number): NodeInfo | undefined {
-    for (const n of this.nodes.values()) if (n.x === tx && n.y === ty) return n;
-    return undefined;
+    if (tx < 0 || ty < 0 || tx >= this.w || ty >= this.h) return undefined;
+    return this.nodeTiles.get(ty * this.w + tx);
   }
 
   structureAt(tx: number, ty: number): StructureInfo | undefined {
