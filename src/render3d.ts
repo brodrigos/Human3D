@@ -33,9 +33,11 @@ import {
 import { BOAT_Y, TICK_MS } from '../shared/constants.ts';
 import { groundY } from '../shared/terrain.ts';
 import { meshChunk } from '../shared/mesher.ts';
-import { Volume, type ChunkRange } from '../shared/voxel.ts';
+import { M_TOP, Volume, type ChunkRange } from '../shared/voxel.ts';
 import {
+  TILE_FOREST,
   TILE_GRASS,
+  TILE_HILL,
   TILE_SAND,
   TILE_WATER,
   type NodeInfo,
@@ -86,6 +88,8 @@ const TREE_VIEW_MAX = 110;
 const TREE_DRAW_STEP = 2;
 /** Room around a tree for the view test: its crown is wider than its tile. */
 const TREE_RADIUS = 3;
+/** Grass patches are drawn only this far from the focus, in tiles. */
+const GRASS_DRAW_RADIUS = 32;
 
 const C_NIGHT_ZENITH = Color3.FromHexString('#0a1322');
 const C_DAY_ZENITH = Color3.FromHexString('#5fa6d6');
@@ -491,6 +495,13 @@ export class Renderer3D {
     if (models.sticks) this.deco.sticks = models.sticks;
     if (models.fiber) this.deco.fiber = models.fiber;
     if (models.clay) this.deco.clay = models.clay;
+    if (models.grass) {
+      this.deco.grass = models.grass;
+      // The grass blades are single-sided sheets drawn from both sides.
+      if (models.grass.material instanceof StandardMaterial) {
+        models.grass.material.twoSidedLighting = true;
+      }
+    }
     this.structureAssets = models.structures;
     this.avatarAssets = models.avatar;
 
@@ -512,6 +523,7 @@ export class Renderer3D {
       this.deco.sticks,
       this.deco.fiber,
       this.deco.clay,
+      this.deco.grass,
       this.deco.stump,
     ];
     this.deco.all = [...new Set(all.filter((mesh): mesh is Mesh => !!mesh))];
@@ -1166,7 +1178,7 @@ export class Renderer3D {
     // The trees follow the view: the key carries the camera pose, so turning or
     // zooming rebuilds the instance list.
     const view = `${bx},${bz}:${Math.round(this.cam.alpha * 12)},${Math.round(this.cam.beta * 12)},${Math.ceil(this.treeReach)}`;
-    const key = `${this.state.seed}:${this.state.w}x${this.state.h}:${this.state.nodes.size}:${gone}:${ids}:${this.state.terrainVer}:${view}`;
+    const key = `${this.state.seed}:${this.state.w}x${this.state.h}:${this.state.nodes.size}:${gone}:${ids}:${this.state.terrainVer}:${this.state.voxelEdits.length}:${view}`;
     if (key === this.decoKey) return;
     this.decoKey = key;
     this.buildDecorations();
@@ -1212,9 +1224,9 @@ export class Renderer3D {
     // instance mesh culls nothing on its own: every instance in its buffer is
     // sent to the GPU. The six planes keep the far sides of the map out.
     const planes = Frustum.GetPlanes(this.cam.getTransformationMatrix());
-    const inView = (x: number, y: number, z: number): boolean => {
+    const inView = (x: number, y: number, z: number, pad = TREE_RADIUS): boolean => {
       for (const p of planes) {
-        if (p.normal.x * x + p.normal.y * y + p.normal.z * z + p.d < -TREE_RADIUS) return false;
+        if (p.normal.x * x + p.normal.y * y + p.normal.z * z + p.d < -pad) return false;
       }
       return true;
     };
@@ -1394,6 +1406,56 @@ export class Renderer3D {
       }
     }
 
+    // Grass covers the green topsoil (grass, forest and hill tiles). One wide
+    // patch every two tiles, with a small offset and rotation, so the grid does
+    // not show. The patches follow the voxel surface and stay only on topsoil
+    // that is still green after digging, filling or levelling.
+    const grass = this.deco.grass;
+    if (grass && this.vol) {
+      const vol = this.vol;
+      const w = this.state.w;
+      const h = this.state.h;
+      const tileTypes = this.state.tiles;
+      const built = new Set<number>();
+      for (const st of this.state.structures.values()) built.add(st.y * w + st.x);
+      const grassReach = Math.min(this.treeReach, GRASS_DRAW_RADIUS);
+      const gr2 = grassReach * grassReach;
+      const x0 = Math.max(0, Math.floor(focusX - grassReach));
+      const x1 = Math.min(w - 1, Math.floor(focusX + grassReach));
+      const z0 = Math.max(0, Math.floor(focusZ - grassReach));
+      const z1 = Math.min(h - 1, Math.floor(focusZ + grassReach));
+      for (let tz = z0; tz <= z1; tz++) {
+        for (let tx = x0; tx <= x1; tx++) {
+          const ti = tz * w + tx;
+          const kind = tileTypes[ti];
+          if (kind !== TILE_GRASS && kind !== TILE_FOREST && kind !== TILE_HILL) continue;
+          if (built.has(ti)) continue;
+          // One patch every two tiles: each one is wider than its tile, so the
+          // patches still overlap and cover all the green ground.
+          if (((tx + tz) & 1) !== 0) continue;
+          const px = tx + 0.5 + (hashTile(tx, tz, 67) - 0.5) * 0.26;
+          const pz = tz + 0.5 + (hashTile(tx, tz, 69) - 0.5) * 0.26;
+          const dx = px - focusX;
+          const dz = pz - focusZ;
+          if (dx * dx + dz * dz > gr2) continue;
+          const surf = vol.surfaceAt(px, pz);
+          if (!surf || surf.mat !== M_TOP || surf.ny < 0.4) continue;
+          if (surf.y < WATER_SURFACE + 0.12) continue;
+          if (!inView(px, surf.y + 0.25, pz, 1.4)) continue;
+          const yaw = hashTile(tx, tz, 71) * Math.PI * 2;
+          // The patch model is 1.6 m wide and 0.39 m tall: this gives 1.68–2.03 m
+          // wide clumps about 0.31–0.37 m high.
+          const wide = 1.05 + hashTile(tx, tz, 73) * 0.22;
+          const tall = 0.8 + hashTile(tx, tz, 79) * 0.16;
+          add(
+            grass,
+            instanceMatrix(px, surf.y - 0.02, pz, yaw, wide, tall, wide),
+            { x: tx, y: tz },
+          );
+        }
+      }
+    }
+
     for (const mesh of this.deco.all) {
       const arr = matrices.get(mesh);
       mesh.thinInstanceCount = 0;
@@ -1401,8 +1463,11 @@ export class Renderer3D {
         mesh.setEnabled(true);
         mesh.thinInstanceSetBuffer('matrix', new Float32Array(arr), 16, true);
         mesh.thinInstanceRefreshBoundingInfo(false);
-        mesh.isPickable = true;
-        this.pickTiles.set(mesh, tiles.get(mesh) ?? []);
+        // Grass is not pickable: clicks pass through to the ground or the
+        // tree behind it.
+        const pickable = mesh !== this.deco.grass;
+        mesh.isPickable = pickable;
+        this.pickTiles.set(mesh, pickable ? (tiles.get(mesh) ?? []) : []);
       } else {
         mesh.setEnabled(false);
         mesh.isPickable = false;

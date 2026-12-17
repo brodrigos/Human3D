@@ -1,8 +1,8 @@
 /**
- * CC0 models from 3D Valley (https://3dvalley.com). Each GLB is baked into one
- * mesh in metres and its materials are converted to the game's
- * StandardMaterial lighting, so the models sit in the same sun, fog and shadows
- * as the terrain.
+ * CC0 models from 3D Valley (https://3dvalley.com) and Meshy
+ * (https://www.meshy.ai). Each GLB is baked into one mesh in metres and its
+ * materials are converted to the game's StandardMaterial lighting, so the
+ * models sit in the same sun, fog and shadows as the terrain.
  */
 import {
   type AssetContainer,
@@ -59,6 +59,7 @@ export interface GameModels {
   sticks?: Mesh;
   fiber?: Mesh;
   clay?: Mesh;
+  grass?: Mesh;
   structures: StructureModels;
   avatar: AvatarModels;
 }
@@ -280,6 +281,7 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
     sticks,
     fiber,
     clay,
+    grass,
     fireLogs,
     fireStones,
     workbench,
@@ -301,6 +303,7 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
     loadModel(scene, 'sticks.glb', { name: 'stick-node' }),
     loadModel(scene, 'fiber.glb', { name: 'fiber-node', tint: '#8a9d4e' }),
     loadModel(scene, 'clay.glb', { name: 'clay-node' }),
+    loadModel(scene, 'grass.glb', { name: 'grass-patch' }),
     loadModel(scene, 'campfire-logs.glb', { name: 'campfire-logs' }),
     loadModel(scene, 'campfire-stones.glb', { name: 'campfire-stones' }),
     loadModel(scene, 'workbench.glb', { name: 'workbench' }),
@@ -325,6 +328,7 @@ export async function loadGameModels(scene: Scene): Promise<GameModels> {
     sticks: sticks ?? undefined,
     fiber: fiber ?? undefined,
     clay: clay ?? undefined,
+    grass: grass ?? undefined,
     structures: {
       campfireLogs: fireLogs ?? undefined,
       campfireStones: fireStones ?? undefined,

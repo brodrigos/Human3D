@@ -202,6 +202,8 @@ export interface DecoAssets {
   fiber: Mesh;
   clay: Mesh;
   stump: Mesh;
+  /** Ground cover loaded from Meshy's Emerald Grass Patch, when available. */
+  grass?: Mesh;
   all: Mesh[];
 }
 

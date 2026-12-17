@@ -642,6 +642,19 @@ export class Volume {
     return this.chunkRange(ix0, ix1, jMin, jMax, iz0, iz1);
   }
 
+  /**
+   * Top surface under (x, z) on the current field: height, unit normal and
+   * material of the solid cell just below it. Null when no ground is found.
+   */
+  surfaceAt(x: number, z: number): { y: number; ny: number; mat: number } | null {
+    const hit = this.rayCast(x, Y1 - 0.25, z, 0, -1, 0, Y1 - Y0 + 1);
+    if (!hit) return null;
+    const ci = Math.min(this.cellsX - 1, Math.max(0, Math.floor(x / VOX)));
+    const ck = Math.min(this.cellsZ - 1, Math.max(0, Math.floor(z / VOX)));
+    const cj = Math.max(0, Math.min(this.cellsY - 1, Math.floor((hit.y - Y0) / VOX - 0.5 - 1e-3)));
+    return { y: hit.y, ny: hit.ny, mat: this.matNear(ci, cj, ck) };
+  }
+
   /** First surface hit along a ray within maxDist, or null for the sky. */
   rayCast(
     ox: number,
