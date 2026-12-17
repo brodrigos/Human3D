@@ -102,6 +102,8 @@ class Game implements GameRef {
   private last = performance.now();
   private touchPoints = new Map<number, { x: number; y: number }>();
   private touchStart: { id: number; x: number; y: number; t: number } | null = null;
+  /** On-screen joystick: pointer id, screen direction and how far it is pushed (0..1). */
+  private stick = { id: -1, x: 0, y: 0, len: 0 };
   private pinch: { dist: number; zoom: number } | null = null;
   /** Middle-mouse drag: last screen point of the drag. */
   private panning: { x: number; y: number } | null = null;
@@ -202,7 +204,7 @@ class Game implements GameRef {
     this.renderer.hover = null;
     this.renderer.ghost = null;
     if (on) {
-      this.toast('First person. Move the mouse to look. Press P for third person.', 'info');
+      this.toast('First person. Look with the mouse, or drag the screen on touch. Press P for third person.', 'info');
     } else {
       this.toast('Third person. Press P for first person.', 'info');
     }
@@ -612,6 +614,67 @@ class Game implements GameRef {
       },
       { passive: false },
     );
+
+    this.bindTouchStick();
+  }
+
+  /** On-screen joystick (walk, push to the edge to run) and Jump for touch screens. */
+  private bindTouchStick(): void {
+    const base = document.getElementById('touch-stick');
+    const knob = document.getElementById('touch-stick-knob');
+    const jumpBtn = document.getElementById('touch-jump');
+    if (!base || !knob) return;
+    const maxR = 38;
+    const moveKnob = (clientX: number, clientY: number): void => {
+      const rect = base.getBoundingClientRect();
+      const dx = clientX - (rect.left + rect.width / 2);
+      const dy = clientY - (rect.top + rect.height / 2);
+      const dist = Math.hypot(dx, dy);
+      const mag = Math.min(1, dist / maxR);
+      const k = dist > maxR ? maxR / dist : 1;
+      knob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+      this.stick.x = dist > 0 ? (dx / dist) * mag : 0;
+      this.stick.y = dist > 0 ? (dy / dist) * mag : 0;
+      this.stick.len = mag;
+      base.classList.toggle('run', mag > 0.92);
+    };
+    const release = (e?: PointerEvent): void => {
+      if (e && e.pointerId !== this.stick.id) return;
+      this.stick = { id: -1, x: 0, y: 0, len: 0 };
+      knob.style.transform = '';
+      base.classList.remove('active', 'run');
+    };
+    base.addEventListener('pointerdown', (e) => {
+      if (!this.joined || this.stick.id !== -1) return;
+      e.preventDefault();
+      this.stick.id = e.pointerId;
+      base.classList.add('active');
+      try {
+        base.setPointerCapture(e.pointerId);
+      } catch {
+        /* capture is optional */
+      }
+      moveKnob(e.clientX, e.clientY);
+    });
+    base.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.stick.id) return;
+      e.preventDefault();
+      moveKnob(e.clientX, e.clientY);
+    });
+    base.addEventListener('pointerup', release);
+    base.addEventListener('pointercancel', release);
+    base.addEventListener('lostpointercapture', release);
+    window.addEventListener('blur', () => release());
+    jumpBtn?.addEventListener('pointerdown', (e) => {
+      if (!this.joined) return;
+      e.preventDefault();
+      jumpBtn.classList.add('active');
+      this.jump();
+    });
+    const endJump = (): void => jumpBtn?.classList.remove('active');
+    jumpBtn?.addEventListener('pointerup', endJump);
+    jumpBtn?.addEventListener('pointercancel', endJump);
+    jumpBtn?.addEventListener('pointerleave', endJump);
   }
 
   private pointerAction(clientX: number, clientY: number): void {
@@ -670,7 +733,7 @@ class Game implements GameRef {
           )
         : Math.hypot(tx + 0.5 - you.x, ty + 0.5 - you.y);
     if (reach > DIG_RANGE) {
-      this.toast('Get closer with WASD or the arrow keys.', 'bad');
+      this.toast('Get closer with WASD, the arrow keys or the joystick.', 'bad');
       return;
     }
     if (this.digMode === 'plant') {
@@ -705,7 +768,7 @@ class Game implements GameRef {
     const cx = st.x + 0.5;
     const cy = st.y + 0.5;
     if (Math.hypot(cx - you.x, cy - you.y) > INTERACT_RANGE + 0.7) {
-      this.toast('Walk closer with WASD or the arrow keys.', 'bad');
+      this.toast('Walk closer with WASD, the arrow keys or the joystick.', 'bad');
       return;
     }
     this.setPanel({ kind: 'structure', sid: st.id });
@@ -888,15 +951,22 @@ class Game implements GameRef {
     if (this.keys.has('s') || this.keys.has('arrowdown')) y += 1;
     if (this.keys.has('a') || this.keys.has('arrowleft')) x -= 1;
     if (this.keys.has('d') || this.keys.has('arrowright')) x += 1;
+    // The joystick moves in the screen direction too; its dead zone stops drift.
+    const stickLen = Math.hypot(this.stick.x, this.stick.y);
+    const stickOn = stickLen > 0.16;
+    if (stickOn) {
+      x += this.stick.x;
+      y += this.stick.y;
+    }
     const len = Math.hypot(x, y);
     if (len > 0) {
-      // The keys take over from a tap on the ground.
+      // The keys and the joystick take over from a tap on the ground.
       this.walkTo = null;
       // The keys point at the screen, not at the map: W walks up the screen.
       const d = this.renderer.screenDir(x / len, y / len);
       x = d.x;
       y = d.y;
-      run = this.keys.has('shift');
+      run = this.keys.has('shift') || (stickOn && stickLen > 0.92);
     } else {
       const step = this.walkStep(now);
       if (step) {

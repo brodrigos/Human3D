@@ -21,7 +21,7 @@ A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down san
 - **Boat**: crosses the sea and reaches the islands. Get in and out with `V` or the **Boat** button.
 - **Day and night**: an 8-minute cycle with a moving sun and moon, stars, real-time shadows, a torch in your hand and warm light from campfires and furnaces. `?hora=22` freezes the clock at a given hour.
 - **Multiplayer**: several players in the same room, with an invite link, chat and a world saved on disk.
-- **Keyboard and mouse on desktop; touch, pinch to zoom and on-screen buttons on iPhone.**
+- **Keyboard and mouse on desktop; joystick, Jump button, touch look, pinch to zoom and on-screen buttons on iPhone.**
 
 ## Differences from the original
 
@@ -143,9 +143,11 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 
 ### Touch (iPhone)
 
-- Tap a resource or a building to use it. Movement needs a physical keyboard; this release has no on-screen movement controls.
-- Drag to look around in first person, pan in third person, and pinch to zoom.
-- The **Craft**, **Build**, **Dig**, **Plant**, **Boat**, **Rotate**, **Chat** and **?** buttons are on screen.
+- The **joystick** (bottom left) walks in any direction, relative to the screen like `W A S D`. Push it to the edge to run.
+- The **Jump** button (bottom right) jumps. A tap just before a landing is kept, like `Space`.
+- Drag the world in first person to look around; pinch to zoom.
+- Tap a resource or a building to use it; tap open ground to walk there.
+- The **Craft**, **Build**, **Dig**, **Plant**, **Boat**, **Rotate**, **Chat** and **?** buttons are on screen above the joystick and Jump.
 - The **First person** button and `P` switch between first and third person in both directions.
 
 ### Digging and finding ore
