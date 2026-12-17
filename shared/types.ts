@@ -11,8 +11,6 @@ export const TILE_HILL = 5;
 export const TILE_DESERT = 6;
 export const TILE_SNOW = 7;
 
-export const TILE_NAMES = ['Water', 'Sand', 'Field', 'Forest', 'Rock', 'Hill', 'Desert', 'Snow'];
-
 export interface NodeInfo {
   id: number;
   type: string;
@@ -24,40 +22,21 @@ export interface NodeInfo {
 }
 
 export interface ActInfo {
-  kind: 'gather' | 'dig';
-  /** -1 when the action is digging. */
+  kind: 'gather';
   nodeId: number;
   progress: number;
-  /** Dig target, in tiles. */
-  x?: number;
-  y?: number;
-  /** Cave layer being dug or filled (see constants.ts). */
-  layer?: number;
 }
 
-/** Water in one cave layer cell: [tile index * LAYER_COUNT + layer, amount 0..1]. */
-export type WaterEdit = [number, number];
-
-/** Where water pours into a cave: point and flow direction, in world units. */
-export interface WaterFlowInfo {
-  id: number;
+/**
+ * One edit on the smooth voxel terrain: a dig removes a sphere, a fill adds one
+ * and a level flattens a disc around (x, z) to height y.
+ */
+export interface VoxelEdit {
+  kind: 'dig' | 'fill' | 'level';
   x: number;
   y: number;
   z: number;
-  dx: number;
-  dy: number;
-  dz: number;
-  kind: 'top' | 'side' | 'vein';
-}
-
-/** A ground tile that changed (pit, fill or exposed vein). */
-export interface TerrainEdit {
-  i: number;
-  h: number;
-  t: number;
-  c: number;
-  /** Dug underground layers: one bit per layer (see constants.ts). */
-  dug: number;
+  r: number;
 }
 
 export interface PlayerInfo {
@@ -73,7 +52,7 @@ export interface PlayerInfo {
   boat: boolean;
   /** Running with Shift. */
   running?: boolean;
-  /** Height of the feet in world units: the ground, a block top or the water. */
+  /** Height of the feet in world units: the voxel ground or the boat deck. */
   alt: number;
   act: ActInfo | null;
 }
@@ -127,16 +106,10 @@ export interface WelcomeMsg {
   spawnX: number;
   spawnY: number;
   tiles: number[];
-  /** Terrain height per tile (0..1), used by the 2.5D render. */
+  /** Terrain height per tile (0..1), used to build the voxel volume. */
   heights: number[];
-  /** Dig cuts per tile (0 = original ground). */
-  cuts: number[];
-  /** Dug underground layers per tile: one bit per layer (see constants.ts). */
-  dug: number[];
-  /** Flooded cave cells: [cell key, water amount 0..1]. */
-  water?: WaterEdit[];
-  /** Active water inflows (sea above/beside, water veins, spreading water). */
-  flows?: WaterFlowInfo[];
+  /** Smooth voxel edits applied to the terrain (dig and fill spheres). */
+  voxelEdits?: VoxelEdit[];
   nodes: NodeInfo[];
   structures: StructureInfo[];
   players: PlayerInfo[];
@@ -154,12 +127,8 @@ export interface TickMsg {
   /** The map grew: the client rebuilds the ground from the seed. */
   world?: WorldMsg;
   nodes?: NodeInfo[];
-  /** Ground tiles changed by digging or filling. */
-  terrain?: TerrainEdit[];
-  /** Cave cells whose water amount changed. Omitted when water is unchanged. */
-  water?: WaterEdit[];
-  /** Full active inflow list; sent when an inflow starts or stops. */
-  flows?: WaterFlowInfo[];
+  /** New smooth voxel edits since the last tick. */
+  voxel?: VoxelEdit[];
   structures?: StructureInfo[];
   removed?: number[];
   inv?: Inventory;
@@ -189,8 +158,19 @@ export type ClientMsg =
   | { t: 'move'; dx: number; dy: number; run?: boolean }
   | { t: 'jump' }
   | { t: 'gather'; nodeId: number }
-  | { t: 'dig'; x: number; y: number; layer?: number }
-  | { t: 'fill'; x: number; y: number; layer?: number }
+  /** Smooth voxel dig, fill or level at the aimed surface point. */
+  | {
+      t: 'sphereDig';
+      x: number;
+      y: number;
+      z: number;
+      nx: number;
+      ny: number;
+      nz: number;
+      r: number;
+      fill?: boolean;
+      level?: boolean;
+    }
   | { t: 'plant'; x: number; y: number }
   | { t: 'boat' }
   | { t: 'stop' }

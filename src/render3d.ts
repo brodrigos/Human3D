@@ -1,6 +1,6 @@
 /**
  * Human3D renderer. The server stays the same as the 2D game; this file turns
- * its tile world into a 3D scene: smooth terrain with real pits, animated
+ * its tile world into a 3D scene: smooth voxel terrain with dug holes, animated
  * water, trees, ore, buildings, players, a sun with shadows and a day/night
  * cycle with a torch.
  */
@@ -30,48 +30,15 @@ import {
   Vector3,
   VertexData,
 } from '@babylonjs/core';
+import { BOAT_Y, TICK_MS } from '../shared/constants.ts';
+import { groundY } from '../shared/terrain.ts';
+import { meshChunk } from '../shared/mesher.ts';
+import { Volume, type ChunkRange } from '../shared/voxel.ts';
 import {
-  BOAT_Y,
-  CELL_H,
-  DIG_STEP,
-  H_SCALE,
-  JUMP_SPEED,
-  LAYER_COUNT,
-  SEA_LEVEL,
-  TICK_MS,
-  layerBottomY,
-  layerDug,
-  layerOfY,
-  layerTopY,
-} from '../shared/constants.ts';
-import { airStep, canRise, ceilingAt, floorAt } from '../shared/cavephys.ts';
-import {
-  buildCaveGeometry,
-  clipByTerrain,
-  clipTriOutsideBoxes,
-  makeVertex,
-  type Box,
-  type Poly,
-  type TileFan,
-} from './cavemesh.ts';
-import {
-  isSeaCell,
-  tileGroundTop,
-  waterCellKey,
-} from '../shared/water.ts';
-import { GROUND_TOL, bufferedJump } from '../shared/jump.ts';
-import { cornerY, elevationY, groundY } from '../shared/terrain.ts';
-import {
-  TILE_DESERT,
-  TILE_FOREST,
   TILE_GRASS,
-  TILE_HILL,
-  TILE_ROCK,
   TILE_SAND,
-  TILE_SNOW,
   TILE_WATER,
   type NodeInfo,
-  type WaterFlowInfo,
 } from '../shared/types.ts';
 import { dayHour } from './daylight.ts';
 import type { ClientState } from './state.ts';
@@ -97,7 +64,6 @@ import {
   type StructureVisual,
 } from './models3d.ts';
 
-const CHUNK = 16;
 const WATER_SURFACE = 0;
 /** Trees are at least three times taller. Narrower growth keeps the view open. */
 const TREE_HEIGHT = 3.15;
@@ -121,21 +87,6 @@ const TREE_DRAW_STEP = 2;
 /** Room around a tree for the view test: its crown is wider than its tile. */
 const TREE_RADIUS = 3;
 
-const hexColors = (hexes: string[]): Color3[] => hexes.map((hex) => Color3.FromHexString(hex));
-const TOP_PALETTE: Record<number, Color3[]> = {
-  [TILE_SAND]: hexColors(['#d8c08c', '#cdb282', '#ddc697', '#d2b886']),
-  [TILE_GRASS]: hexColors(['#6f8c46', '#69863f', '#76934c', '#64813b']),
-  [TILE_FOREST]: hexColors(['#526d37', '#4b6631', '#59753d', '#46602d']),
-  [TILE_HILL]: hexColors(['#7b8a4d', '#748346', '#829155', '#6d7c40']),
-  [TILE_ROCK]: hexColors(['#85847c', '#8d8c83', '#7d7c74', '#93928a']),
-  [TILE_DESERT]: hexColors(['#cfb27e', '#c7aa76', '#d5b988', '#c2a26d']),
-  [TILE_SNOW]: hexColors(['#eef4f6', '#e7eef1', '#f6fafb', '#e1e9ec']),
-  [TILE_WATER]: hexColors(['#4b665e', '#44615a', '#526d64', '#3f5a55']),
-};
-
-const SOIL = '#6f573c';
-const SOIL_COLOR = Color3.FromHexString(SOIL);
-
 const C_NIGHT_ZENITH = Color3.FromHexString('#0a1322');
 const C_DAY_ZENITH = Color3.FromHexString('#5fa6d6');
 const C_NIGHT_HORIZON = Color3.FromHexString('#122032');
@@ -158,10 +109,6 @@ function hashTile(x: number, y: number, salt = 0): number {
 
 function clamp(v: number, a: number, b: number): number {
   return v < a ? a : v > b ? b : v;
-}
-
-function colorLerp(a: Color3, b: Color3, t: number): Color3 {
-  return new Color3(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
 }
 
 function lerpColor(out: Color3, a: Color3, b: Color3, t: number): Color3 {
@@ -229,8 +176,7 @@ void main() {
   float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
   vec4 texel = texture2D(uDepth, clamp(uv, 0.0, 1.0));
   float raw = texel.r;
-  // The ocean plane only exists over sea tiles: dry land and dry caves keep
-  // their own air, while flooded caves draw their own water mesh.
+  // The ocean plane only exists over sea tiles: dry land keeps its own air.
   float surfaceMask = mix(1.0, texel.a, inside);
   if (surfaceMask < 0.45) discard;
   float depth = mix(1.0, raw, inside);
@@ -279,91 +225,6 @@ void main() {
 
   float alpha = mix(0.58, 0.97, depth) + foam * 0.12;
   gl_FragColor = vec4(col, clamp(alpha, 0.5, 0.99));
-}
-`;
-
-const CAVE_WATER_VERTEX = `
-precision highp float;
-attribute vec3 position;
-attribute vec3 normal;
-uniform mat4 world;
-uniform mat4 viewProjection;
-varying vec3 vWorld;
-varying vec3 vNormal;
-void main() {
-  vec4 wp = world * vec4(position, 1.0);
-  vWorld = wp.xyz;
-  vNormal = normalize((world * vec4(normal, 0.0)).xyz);
-  gl_Position = viewProjection * wp;
-}
-`;
-
-const CAVE_WATER_FRAGMENT = `
-precision highp float;
-varying vec3 vWorld;
-varying vec3 vNormal;
-uniform vec3 uCamPos;
-uniform float uTime;
-uniform vec3 uSunDir;
-uniform vec3 uSunColor;
-uniform float uSunUp;
-uniform vec3 uHorizon;
-uniform vec3 uFogColor;
-uniform float uFogDensity;
-uniform vec3 uTorchPos;
-uniform float uTorchPower;
-
-void main() {
-  vec3 N = normalize(vNormal);
-  float top = smoothstep(0.35, 0.85, abs(N.y));
-  vec2 p = vWorld.xz;
-  float t = uTime;
-  vec3 ripple = vec3(
-    cos(p.x * 4.6 + p.y * 2.1 + t * 2.4) * 0.2 + cos(p.x * 8.3 - p.y * 5.1 - t * 3.1) * 0.08,
-    0.0,
-    cos(p.y * 5.2 - p.x * 1.9 + t * 2.0) * 0.2 + cos(p.y * 8.7 + p.x * 4.3 + t * 3.6) * 0.08
-  );
-  N = normalize(N + ripple * top);
-  vec3 toCam = uCamPos - vWorld;
-  vec3 V = toCam / max(length(toCam), 1e-4);
-  float fres = pow(1.0 - clamp(dot(V, N), 0.0, 1.0), 2.2);
-  vec3 deep = vec3(0.025, 0.14, 0.21);
-  vec3 shallow = vec3(0.16, 0.52, 0.57);
-  float waveA = sin(p.x * 6.4 + p.y * 2.6 + t * 2.3 + sin(p.y * 3.4 - t * 1.4) * 1.1);
-  float waveB = sin(p.y * 5.8 - p.x * 2.4 - t * 1.9 + sin(p.x * 4.1 + t * 1.1) * 1.0);
-  float waveC = sin((p.x + p.y) * 7.0 + t * 1.3 + sin(p.y * 2.2 + p.x * 1.7) * 0.8);
-  float pattern = clamp(0.5 + 0.27 * waveA + 0.21 * waveB + 0.12 * waveC, 0.0, 1.0);
-  float mixv = clamp(0.12 + 0.5 * pattern + 0.24 * top, 0.0, 1.0);
-  vec3 col = mix(deep, shallow, mixv);
-  float crest = smoothstep(0.58, 0.95, pattern);
-  col += vec3(0.4, 0.62, 0.64) * crest * top * 0.5;
-  col = mix(col, uHorizon * 0.55 + vec3(0.16, 0.3, 0.36), fres * 0.55);
-
-  vec3 L = normalize(uSunDir);
-  vec3 H = normalize(L + V);
-  float spec = pow(max(dot(N, H), 0.0), 90.0);
-  col += uSunColor * spec * 0.8 * uSunUp;
-
-  if (uTorchPower > 0.0) {
-    vec3 TL = uTorchPos - vWorld;
-    float td = max(length(TL), 1e-4);
-    float ta = clamp(1.0 - td / 9.0, 0.0, 1.0);
-    vec3 TN = TL / td;
-    vec3 THv = TN + V;
-    float tspec = 0.0;
-    if (dot(THv, THv) > 1e-6) tspec = pow(max(dot(N, normalize(THv)), 0.0), 60.0);
-    col += vec3(1.0, 0.66, 0.34) * ta * ta * uTorchPower * (0.14 + 0.5 * tspec) + vec3(0.9, 0.62, 0.32) * ta * ta * uTorchPower * 0.08;
-    col += vec3(1.0, 0.86, 0.58) * pow(pattern, 5.0) * ta * ta * uTorchPower * 0.35 * top;
-  }
-
-  float glint = pow(max(dot(reflect(-L, N), V), 0.0), 30.0);
-  col += vec3(0.75, 0.92, 0.95) * glint * 0.18 * uSunUp;
-
-  float dist = length(uCamPos - vWorld);
-  float fogF = 1.0 - exp(-pow(uFogDensity * dist, 2.0));
-  col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
-  float alpha = mix(0.5, 0.76, top) + fres * 0.16;
-  gl_FragColor = vec4(col, clamp(alpha, 0.4, 0.9));
 }
 `;
 
@@ -421,18 +282,6 @@ void main() {
 }
 `;
 
-interface ChunkRecord {
-  mesh: Mesh;
-  /** Interior faces of the dug cells in this chunk, or null with no dug cell. */
-  cave: Mesh | null;
-  sig: number;
-}
-
-interface FlowVisual {
-  stream: Mesh;
-  ps: ParticleSystem;
-}
-
 interface AvatarRecord {
   avatar: Avatar;
   /** Smooth position, interpolated between the last two server positions. */
@@ -447,7 +296,6 @@ interface AvatarRecord {
   phase: number;
   lastName: string;
   lastBoat: boolean;
-  dustAt: number;
 }
 
 interface FallPart {
@@ -492,13 +340,11 @@ export class Renderer3D {
   private hasSticksModel = false;
   private hasClayModel = false;
 
-  private chunks = new Map<string, ChunkRecord>();
-  private lastTerrainVer = -1;
-  private lastWorldW = -1;
-  private lastWorldH = -1;
-  private lastWorldSeed = -1;
-  private lastWorldOx = 0;
-  private lastWorldOy = 0;
+  /** Smooth voxel volume of the current room and its chunk meshes. */
+  private vol: Volume | null = null;
+  private voxChunks = new Map<number, Mesh>();
+  private voxKey = '';
+  private voxApplied = 0;
   private pickTiles = new Map<Mesh, { x: number; y: number }[]>();
   private treeParts = new Map<number, { parts: FallPart[]; y: number }>();
   private falls: FallRecord[] = [];
@@ -510,27 +356,11 @@ export class Renderer3D {
   private decoAt = 0;
 
   private terrainMat: StandardMaterial;
-  /** Interior faces of the dug underground layers. */
-  private caveMat: StandardMaterial;
   private water: Mesh | null = null;
   private waterMat!: ShaderMaterial;
   private waterSize = { w: 0, h: 0 };
   private depthTex: Texture | null = null;
   private lastDepthAt = 0;
-  /** Transparent water volume inside flooded cave cells. */
-  private caveWaterMat!: ShaderMaterial;
-  private caveWaterMesh: Mesh | null = null;
-  private lastCaveWaterVer = -1;
-  private caveWorldW = -1;
-  private caveWorldH = -1;
-  private caveWorldSeed = -1;
-  private caveWorldOx = 0;
-  private caveWorldOy = 0;
-  /** Streams and droplets at active water inflows. */
-  private flowMat!: StandardMaterial;
-  private flowVisuals = new Map<number, FlowVisual>();
-  private flowSig = '';
-  private lastFlowsVer = -1;
   private canvasW = 0;
   private canvasH = 0;
 
@@ -581,22 +411,12 @@ export class Renderer3D {
   private ghostValid: boolean | null = null;
 
   private flameTex: Texture;
-  private dust: ParticleSystem;
-  private dustAt = 0;
 
   private alphaTarget = Math.PI / 2;
   private focusTarget = new Vector3(48, 2, 48);
   private readonly radiusBase = 30;
-  /** 0 on open ground, 1 with the feet inside a dug cave cell: lights the torch. */
-  private insideCell = 0;
-  /** Local jump: the body leaves the ground at once, before the server replies. */
-  private localAlt = 0;
-  private localVz = 0;
-  private localAir = false;
-  /** Time of the last Space press, kept for a landing that comes soon. */
-  private jumpAt = 0;
-  /** Soil blocks drawn as solid boxes on their tiles. */
-  private mounds: Mesh | null = null;
+  /** 0 on open ground, 1 under an earth roof (cave or tunnel): lights the torch. */
+  private underRoof = 0;
 
   constructor(canvas: HTMLCanvasElement, state: ClientState) {
     this.canvas = canvas;
@@ -631,12 +451,6 @@ export class Renderer3D {
     // The scene has a hemisphere, a sun, a moon, a torch and three fire lights.
     // StandardMaterial binds only four lights by default, which left the fires dark.
     this.terrainMat.maxSimultaneousLights = 8;
-    this.caveMat = new StandardMaterial('cave', this.scene);
-    this.caveMat.diffuseColor = new Color3(1, 1, 1);
-    this.caveMat.specularColor = Color3.Black();
-    this.caveMat.ambientColor = Color3.Black();
-    this.caveMat.backFaceCulling = false;
-    this.caveMat.maxSimultaneousLights = 8;
     this.cam = new ArcRotateCamera('iso', Math.PI / 2, 0.78, 30, new Vector3(48, 2, 48), this.scene);
     this.cam.fov = 0.86;
     this.cam.minZ = 0.4;
@@ -651,10 +465,8 @@ export class Renderer3D {
     this.setupSky();
     this.setupLights();
     this.setupWater();
-    this.setupCaveWater();
     this.setupAux();
 
-    this.dust = this.createDustSystem();
     this.updateDaylight(performance.now());
     this.scene.render();
 
@@ -894,43 +706,6 @@ export class Renderer3D {
     this.waterMat.forceDepthWrite = false;
   }
 
-  private setupCaveWater(): void {
-    Effect.ShadersStore['humanCaveWaterVertexShader'] = CAVE_WATER_VERTEX;
-    Effect.ShadersStore['humanCaveWaterFragmentShader'] = CAVE_WATER_FRAGMENT;
-    this.caveWaterMat = new ShaderMaterial(
-      'cave-water-mat',
-      this.scene,
-      { vertex: 'humanCaveWater', fragment: 'humanCaveWater' },
-      {
-        attributes: ['position', 'normal'],
-        uniforms: [
-          'world',
-          'viewProjection',
-          'uTime',
-          'uCamPos',
-          'uSunDir',
-          'uSunColor',
-          'uSunUp',
-          'uHorizon',
-          'uFogColor',
-          'uFogDensity',
-          'uTorchPos',
-          'uTorchPower',
-        ],
-        needAlphaBlending: true,
-      },
-    );
-    this.caveWaterMat.backFaceCulling = false;
-    this.caveWaterMat.forceDepthWrite = false;
-
-    this.flowMat = new StandardMaterial('cave-flow', this.scene);
-    this.flowMat.diffuseColor = Color3.FromHexString('#8ed9ea');
-    this.flowMat.emissiveColor = Color3.FromHexString('#1f87a6').scale(0.8);
-    this.flowMat.specularColor = new Color3(0.55, 0.75, 0.85);
-    this.flowMat.alpha = 0.58;
-    this.flowMat.backFaceCulling = false;
-  }
-
   private setupAux(): void {
     const ring = MeshBuilder.CreateTorus('hover', { diameter: 1.06, thickness: 0.055, tessellation: 32 }, this.scene);
     const ringMat = new StandardMaterial('hover-ring', this.scene);
@@ -955,32 +730,6 @@ export class Renderer3D {
     this.hoverTile.setEnabled(false);
   }
 
-  private createDustSystem(): ParticleSystem {
-    const tex = this.flameTex;
-    const ps = new ParticleSystem('dust', 90, this.scene);
-    ps.particleTexture = tex;
-    ps.emitter = new Vector3(0, -100, 0);
-    ps.minEmitBox = new Vector3(-0.25, 0, -0.25);
-    ps.maxEmitBox = new Vector3(0.25, 0.1, 0.25);
-    ps.color1 = new Color4(0.55, 0.42, 0.28, 0.7);
-    ps.color2 = new Color4(0.42, 0.33, 0.24, 0.6);
-    ps.colorDead = new Color4(0.4, 0.33, 0.24, 0);
-    ps.minSize = 0.16;
-    ps.maxSize = 0.42;
-    ps.minLifeTime = 0.35;
-    ps.maxLifeTime = 0.8;
-    ps.emitRate = 0;
-    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
-    ps.gravity = new Vector3(0, -2.4, 0);
-    ps.direction1 = new Vector3(-0.7, 0.6, -0.7);
-    ps.direction2 = new Vector3(0.7, 1.5, 0.7);
-    ps.minEmitPower = 0.6;
-    ps.maxEmitPower = 1.8;
-    ps.updateSpeed = 0.015;
-    ps.start();
-    return ps;
-  }
-
   // ---------- public API used by the game ----------
 
   /** Ground height in scene units. The server uses the same shared math. */
@@ -992,8 +741,6 @@ export class Renderer3D {
     const w = this.state.w;
     const h = this.state.h;
     if (tx < 0 || ty < 0 || tx >= w || ty >= h) return WATER_SURFACE;
-    const i = ty * w + tx;
-    if ((this.state.cuts[i] ?? 0) < 0) return elevationY(this.state.heights[i] ?? SEA_LEVEL);
     return this.groundAt(tx + 0.5, ty + 0.5);
   }
 
@@ -1076,35 +823,12 @@ export class Renderer3D {
     this.cam.beta = clamp(this.cam.beta - dy * sens, 0.3, 2.8);
   }
 
-  /** Space: the local body jumps at once; the server runs the same jump. */
-  jump(): void {
-    const you = this.state.you();
-    if (!you || you.boat) return;
-    const now = performance.now();
-    this.jumpAt = now;
-    if (this.tryJump()) this.jumpAt = 0;
-  }
-
-  /**
-   * Starts the local rise only for the plain jump from the ground, where the
-   * server agrees at once. The server runs the edge grace and the buffer; a
-   * local guess there could show a jump that did not happen.
-   */
-  private tryJump(): boolean {
-    const you = this.state.you();
-    if (!you || you.boat || this.localAir) return false;
-    const surface = floorAt(this.state, you.x, you.y, you.alt);
-    if (you.alt > surface + GROUND_TOL) return false;
-    if (!canRise(this.state, you.x, you.y, surface)) return false;
-    this.localAlt = surface;
-    this.localVz = JUMP_SPEED;
-    this.localAir = true;
-    return true;
-  }
-
-  /** Support under the feet: the boat deck, or the terrain, cave floor or water. */
-  private floorY(x: number, y: number, alt: number, boat: boolean): number {
-    return boat ? BOAT_Y : floorAt(this.state, x, y, alt);
+  /** Voxel surface under the feet: the boat deck, or the ground below `alt`. */
+  private floorY(x: number, z: number, alt: number, boat: boolean): number {
+    if (boat) return BOAT_Y;
+    if (!this.vol) return alt;
+    const hit = this.vol.rayCast(x, alt + 0.3, z, 0, -1, 0, 3);
+    return hit ? hit.y : alt;
   }
 
   /** One rule for the model and the hover label. */
@@ -1133,20 +857,10 @@ export class Renderer3D {
     return { x: rx * x + fx * -y, y: rz * x + fz * -y };
   }
 
-  private pickAt(sx: number, sy: number): {
-    tile: { x: number; y: number } | null;
-    /** Hit point on a mesh or the water surface. */
-    point: Vector3 | null;
-    /** The hit is on an interior cave face. */
-    cave: boolean;
-    normal: Vector3 | null;
-  } {
+  private pickAt(sx: number, sy: number): { x: number; y: number } | null {
     const ray = this.scene.createPickingRay(sx, sy, Matrix.Identity(), this.cam);
     const info = this.scene.pickWithRay(ray, (m) => m.isPickable && m.isVisible && m.isEnabled());
     let tile: { x: number; y: number } | null = null;
-    let point: Vector3 | null = null;
-    let cave = false;
-    let normal: Vector3 | null = null;
     if (info?.hit) {
       const mesh = info.pickedMesh;
       const idx = info.thinInstanceIndex;
@@ -1154,82 +868,40 @@ export class Renderer3D {
       if (mesh && tiles && idx >= 0 && tiles[idx]) {
         tile = { x: tiles[idx].x, y: tiles[idx].y };
       }
-      if (info.pickedPoint) {
-        point = info.pickedPoint;
-        if (!tile && mesh?.metadata?.ground) {
-          tile = { x: Math.floor(point.x), y: Math.floor(point.z) };
-        }
-        if (mesh?.metadata?.cave) {
-          cave = true;
-          const n = info.getNormal(true, true);
-          normal = n ? n.normalize() : null;
-          if (!tile) {
-            tile = { x: Math.floor(point.x), y: Math.floor(point.z) };
-          }
-        }
+      if (!tile && info.pickedPoint && mesh?.metadata?.ground) {
+        tile = { x: Math.floor(info.pickedPoint.x), y: Math.floor(info.pickedPoint.z) };
       }
     }
     if (!tile) {
       const d = ray.intersectsPlane(Plane.FromPositionAndNormal(new Vector3(0, WATER_SURFACE, 0), Vector3.Up()));
       if (d !== null && d > 0) {
-        point = ray.origin.add(ray.direction.scale(d));
+        const point = ray.origin.add(ray.direction.scale(d));
         tile = { x: Math.floor(point.x), y: Math.floor(point.z) };
       }
     }
-    return { tile, point, cave, normal };
+    return tile;
   }
 
   screenToTile(sx: number, sy: number): { x: number; y: number } {
-    const hit = this.pickAt(sx, sy);
-    if (hit.tile) return hit.tile;
-    return { x: 0, y: 0 };
+    return this.pickAt(sx, sy) ?? { x: 0, y: 0 };
   }
 
   /** Tile and resource under the pointer, from one ray pick. */
   pickTileAndNode(sx: number, sy: number): { tile: { x: number; y: number }; node: NodeInfo | null } | null {
-    const hit = this.pickAt(sx, sy);
-    if (!hit.tile) return null;
-    return { tile: hit.tile, node: this.state.nodeAt(hit.tile.x, hit.tile.y) ?? null };
+    const tile = this.pickAt(sx, sy);
+    if (!tile) return null;
+    return { tile, node: this.state.nodeAt(tile.x, tile.y) ?? null };
   }
 
   /** Tile under the crosshair, or null when the player looks at the sky. */
   centerTile(): { x: number; y: number } | null {
-    return this.pickAt(this.canvas.clientWidth / 2, this.canvas.clientHeight / 2).tile;
-  }
-
-  /**
-   * Target for a dig or fill click. On a cave face: dig takes the earth cell
-   * across the face, fill takes the dug air cell in front of it. On the
-   * ground: a lower layer of a slope is a cell; the top layer of a tile keeps
-   * the old whole-tile cut or fill (no layer).
-   */
-  aimTerrain(sx: number, sy: number, fill: boolean): { x: number; y: number; layer?: number } | null {
-    const hit = this.pickAt(sx, sy);
-    if (!hit.tile) return null;
-    if (hit.cave && hit.point && hit.normal) {
-      const s = fill ? 1 : -1;
-      const px = hit.point.x + hit.normal.x * 0.05 * s;
-      const py = hit.point.y + hit.normal.y * 0.05 * s;
-      const pz = hit.point.z + hit.normal.z * 0.05 * s;
-      const tx = Math.floor(px);
-      const ty = Math.floor(pz);
-      const k = layerOfY(py);
-      if (tx < 0 || ty < 0 || tx >= this.state.w || ty >= this.state.h) return null;
-      return k >= 0 && k < LAYER_COUNT ? { x: tx, y: ty, layer: k } : null;
-    }
-    if (!fill && hit.point) {
-      const k = layerOfY(hit.point.y);
-      if (k >= 0 && k < LAYER_COUNT && k !== layerOfY(this.tileY(hit.tile.x, hit.tile.y) - 0.001)) {
-        return { x: hit.tile.x, y: hit.tile.y, layer: k };
-      }
-    }
-    return { x: hit.tile.x, y: hit.tile.y };
+    return this.pickAt(this.canvas.clientWidth / 2, this.canvas.clientHeight / 2);
   }
 
   pickTree(sx: number, sy: number): NodeInfo | null {
-    const hit = this.pickAt(sx, sy);
-    if (!hit.tile) return null;
-    const node = this.state.nodeAt(hit.tile.x, hit.tile.y);
+    const tile = this.pickAt(sx, sy);
+    if (!tile) return null;
+    const node = this.state.nodeAt(tile.x, tile.y);
     return node && node.type === 'tree' && !node.gone ? node : null;
   }
 
@@ -1247,458 +919,124 @@ export class Renderer3D {
       return;
     }
 
-    this.ensureTerrain(now);
-    this.ensureCaveWater();
+    this.ensureVoxel(now);
     // A cut tree must start its fall before the decoration rebuild removes it.
     this.updateFalls(now);
     this.ensureDecorations(now);
     this.updateCamera(dt);
     this.syncPlayers(dt, now);
-    this.syncWaterFlows();
     this.syncStructures(now);
     this.updateDaylight(now);
     this.updateHoverAndGhost();
     this.scene.render();
   }
 
-  private ensureTerrain(now: number): void {
+  /** Smooth voxel terrain: builds the volume from the room world and meshes every chunk. */
+  private ensureVoxel(now: number): void {
     const s = this.state;
-    const worldChanged =
-      s.w !== this.lastWorldW ||
-      s.h !== this.lastWorldH ||
-      s.seed !== this.lastWorldSeed ||
-      s.ox !== this.lastWorldOx ||
-      s.oy !== this.lastWorldOy;
-    if (!worldChanged && s.terrainVer === this.lastTerrainVer) return;
-    this.lastWorldW = s.w;
-    this.lastWorldH = s.h;
-    this.lastWorldSeed = s.seed;
-    this.lastWorldOx = s.ox;
-    this.lastWorldOy = s.oy;
-    this.lastTerrainVer = s.terrainVer;
-
-    if (worldChanged) {
-      for (const rec of this.chunks.values()) {
-        this.shadow.removeShadowCaster(rec.mesh);
-        rec.mesh.dispose();
-        rec.cave?.dispose();
+    if (!s.w || !s.h || !s.heights.length) return;
+    const key = `${s.seed}:${s.w}x${s.h}:${s.ox},${s.oy}`;
+    if (key !== this.voxKey) {
+      this.voxKey = key;
+      this.disposeVoxel();
+      this.vol = new Volume(s.heights, s.tiles, s.w, s.h);
+      for (const e of s.voxelEdits) this.applyVoxelEdit(e, false);
+      this.voxApplied = s.voxelEdits.length;
+      for (let cy = 0; cy < this.vol.ncy; cy++) {
+        for (let cz = 0; cz < this.vol.ncz; cz++) {
+          for (let cx = 0; cx < this.vol.ncx; cx++) this.rebuildVoxChunk(cx, cy, cz);
+        }
       }
-      this.chunks.clear();
       this.ensureWater();
+      if (now - this.lastDepthAt > 180) {
+        this.lastDepthAt = now;
+        this.buildCoastTexture();
+      }
+      return;
     }
+    if (this.vol && s.voxelEdits.length > this.voxApplied) {
+      for (let i = this.voxApplied; i < s.voxelEdits.length; i++) {
+        this.applyVoxelEdit(s.voxelEdits[i], true);
+      }
+      this.voxApplied = s.voxelEdits.length;
+    }
+  }
 
-    const cw = Math.ceil(this.state.w / CHUNK);
-    const ch = Math.ceil(this.state.h / CHUNK);
-    for (let cy = 0; cy < ch; cy++) {
-      for (let cx = 0; cx < cw; cx++) {
-        const key = `${cx},${cy}`;
-        const sig = this.chunkSignature(cx, cy);
-        const cur = this.chunks.get(key);
-        if (cur && cur.sig === sig) continue;
-        if (cur) {
-          this.shadow.removeShadowCaster(cur.mesh);
-          cur.mesh.dispose();
-          cur.cave?.dispose();
-        }
-        this.chunks.set(key, {
-          mesh: this.buildChunk(cx, cy),
-          cave: this.buildCave(cx, cy),
-          sig,
-        });
+  private disposeVoxel(): void {
+    for (const mesh of this.voxChunks.values()) {
+      this.shadow.removeShadowCaster(mesh);
+      mesh.dispose();
+    }
+    this.voxChunks.clear();
+    this.vol = null;
+  }
+
+  private applyVoxelEdit(
+    e: { kind: 'dig' | 'fill' | 'level'; x: number; y: number; z: number; r: number },
+    remesh: boolean,
+  ): void {
+    if (!this.vol) return;
+    const r =
+      e.kind === 'fill'
+        ? this.vol.fillSphere(e.x, e.y, e.z, e.r)
+        : e.kind === 'level'
+          ? this.vol.levelArea(e.x, e.y, e.z, e.r)
+          : this.vol.carveSphere(e.x, e.y, e.z, e.r);
+    if (remesh) this.remeshVoxRange(r);
+  }
+
+  private remeshVoxRange(r: ChunkRange): void {
+    for (let cy = r.cy0; cy <= r.cy1; cy++) {
+      for (let cz = r.cz0; cz <= r.cz1; cz++) {
+        for (let cx = r.cx0; cx <= r.cx1; cx++) this.rebuildVoxChunk(cx, cy, cz);
       }
     }
-    this.ensureMounds();
-    if (now - this.lastDepthAt > 180) {
-      this.lastDepthAt = now;
-      this.buildCoastTexture();
-    }
   }
 
-  /**
-   * Soil blocks are solid boxes on their tile. The smooth terrain lifts a tile
-   * by only a quarter of a block, so a raised block would look like a bump.
-   */
-  private ensureMounds(): void {
-    const w = this.state.w;
-    const h = this.state.h;
-    if (!w || !h) return;
-    const cutTiles: number[] = [];
-    for (let i = 0; i < this.state.cuts.length; i++) {
-      if ((this.state.cuts[i] ?? 0) < 0) cutTiles.push(i);
+  private rebuildVoxChunk(cx: number, cy: number, cz: number): void {
+    const vol = this.vol;
+    if (!vol) return;
+    const idx = cx + vol.ncx * (cz + vol.ncz * cy);
+    const geom = meshChunk(vol, cx, cy, cz);
+    let mesh = this.voxChunks.get(idx);
+    if (!geom) {
+      if (mesh) mesh.setEnabled(false);
+      return;
     }
-    const count = cutTiles.length;
-    if (!this.mounds) {
-      const mat = new StandardMaterial('soil-blocks', this.scene);
-      mat.diffuseColor = SOIL_COLOR.scale(1.05);
-      mat.specularColor = new Color3(0.04, 0.04, 0.04);
-      mat.ambientColor = Color3.Black();
-      mat.maxSimultaneousLights = 8;
-      const box = MeshBuilder.CreateBox('soil-blocks', { size: 1 }, this.scene);
-      box.material = mat;
-      // A click or the crosshair on a block must aim at its own tile.
-      box.isPickable = true;
-      box.metadata = { ground: true };
-      box.receiveShadows = true;
-      this.shadow.addShadowCaster(box);
-      this.mounds = box;
+    if (!mesh) {
+      mesh = new Mesh(`vox-${idx}`, this.scene);
+      mesh.material = this.terrainMat;
+      mesh.receiveShadows = true;
+      mesh.isPickable = true;
+      mesh.metadata = { ground: true };
+      this.shadow.addShadowCaster(mesh);
+      this.voxChunks.set(idx, mesh);
     }
-    this.mounds.setEnabled(count > 0);
-    if (!count) return;
-    const data = new Float32Array(count * 16);
-    let k = 0;
-    for (const i of cutTiles) {
-      const cut = this.state.cuts[i] ?? 0;
-      const x = i % w;
-      const y = (i / w) | 0;
-      const top = elevationY(this.state.heights[i] ?? SEA_LEVEL);
-      const bottom = top + cut * DIG_STEP * H_SCALE;
-      const height = Math.max(0.06, top - bottom + 0.03);
-      const m = instanceMatrix(x + 0.5, (top + bottom) / 2, y + 0.5, 0, 1, height, 1);
-      m.copyToArray(data, k * 16);
-      k++;
-    }
-    this.mounds.thinInstanceSetBuffer('matrix', data, 16, false);
-    this.mounds.thinInstanceRefreshBoundingInfo(false);
-  }
-
-  private chunkSignature(cx: number, cy: number): number {
-    const w = this.state.w;
-    const h = this.state.h;
-    const x0 = cx * CHUNK;
-    const y0 = cy * CHUNK;
-    const x1 = Math.min(x0 + CHUNK, w);
-    const y1 = Math.min(y0 + CHUNK, h);
-    let sig = 2166136261;
-    // Corner normals sample one corner further, and a corner averages four
-    // tiles. Hash two extra tiles on every side so seams stay in sync.
-    const sx0 = Math.max(0, x0 - 2);
-    const sy0 = Math.max(0, y0 - 2);
-    const sx1 = Math.min(w, x1 + 2);
-    const sy1 = Math.min(h, y1 + 2);
-    for (let y = sy0; y < sy1; y++) {
-      for (let x = sx0; x < sx1; x++) {
-        const i = y * w + x;
-        sig = Math.imul(sig ^ Math.round((this.state.heights[i] ?? 0) * 4096), 16777619);
-        sig = Math.imul(sig ^ (this.state.tiles[i] ?? 0), 16777619);
-        sig = Math.imul(sig ^ (this.state.cuts[i] ?? 0), 16777619);
-        sig = Math.imul(sig ^ (this.state.dug[i] ?? 0), 16777619);
-      }
-    }
-    return sig;
-  }
-
-  private tileColor(t: number, tx: number, ty: number, dug: number): Color3 {
-    const list = TOP_PALETTE[t] ?? TOP_PALETTE[TILE_GRASS];
-    const c = list[(hashTile(tx, ty, 7) * list.length) | 0];
-    if (dug > 0 && t !== TILE_WATER) {
-      const k = Math.min(0.75, 0.2 + dug * 0.15);
-      return colorLerp(c, SOIL_COLOR, k);
-    }
-    return c;
-  }
-
-  /** Height at a tile corner. Neighbouring chunks sample the same value. */
-  private cornerHeight(gx: number, gy: number): number {
-    return cornerY(this.state.heights, this.state.w, this.state.h, gx, gy);
-  }
-
-  private buildChunk(cx: number, cy: number): Mesh {
-    const w = this.state.w;
-    const h = this.state.h;
-    const x0 = cx * CHUNK;
-    const y0 = cy * CHUNK;
-    const x1 = Math.min(x0 + CHUNK, w);
-    const y1 = Math.min(y0 + CHUNK, h);
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const colors: number[] = [];
-    const indices: number[] = [];
-
-    const at = (tx: number, ty: number): number =>
-      elevationY(
-        this.state.heights[clamp(ty, 0, h - 1) * w + clamp(tx, 0, w - 1)] ?? SEA_LEVEL,
-        SEA_LEVEL,
-      );
-
-    // Cache the heights, normals and corner colours of this chunk once.
-    // Without this every shared corner was sampled and coloured four times.
-    const gx0 = x0 - 1;
-    const gy0 = y0 - 1;
-    const gw = x1 - x0 + 3;
-    const gh = y1 - y0 + 3;
-    const heights = new Float64Array(gw * gh);
-    const hIndex = (gx: number, gy: number): number => (gy - gy0) * gw + (gx - gx0);
-    for (let gy = gy0; gy < gy0 + gh; gy++) {
-      for (let gx = gx0; gx < gx0 + gw; gx++) {
-        heights[hIndex(gx, gy)] = this.cornerHeight(gx, gy);
-      }
-    }
-    const cornerH = (gx: number, gy: number): number => heights[hIndex(gx, gy)];
-    const nxs = new Float64Array(gw * gh);
-    const nys = new Float64Array(gw * gh);
-    const nzs = new Float64Array(gw * gh);
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gx = x0; gx <= x1; gx++) {
-        const nx = cornerH(gx - 1, gy) - cornerH(gx + 1, gy);
-        const nz = cornerH(gx, gy - 1) - cornerH(gx, gy + 1);
-        const inv = 1 / Math.sqrt(nx * nx + 4 + nz * nz);
-        const ni = hIndex(gx, gy);
-        nxs[ni] = nx * inv;
-        nys[ni] = 2 * inv;
-        nzs[ni] = nz * inv;
-      }
-    }
-    const cw = x1 - x0 + 1;
-    const ch = y1 - y0 + 1;
-    const cornerRgb = new Float64Array(cw * ch * 3);
-    const cIndex = (gx: number, gy: number): number => ((gy - y0) * cw + (gx - x0)) * 3;
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gx = x0; gx <= x1; gx++) {
-        let r = 0;
-        let g = 0;
-        let b = 0;
-        for (let dy = -1; dy <= 0; dy++) {
-          for (let dx = -1; dx <= 0; dx++) {
-            const tx = clamp(gx + dx, 0, w - 1);
-            const ty = clamp(gy + dy, 0, h - 1);
-            const i = ty * w + tx;
-            const c = this.tileColor(this.state.tiles[i] ?? TILE_GRASS, tx, ty, this.state.cuts[i] ?? 0);
-            r += c.r;
-            g += c.g;
-            b += c.b;
-          }
-        }
-        const ci = cIndex(gx, gy);
-        cornerRgb[ci] = r / 4;
-        cornerRgb[ci + 1] = g / 4;
-        cornerRgb[ci + 2] = b / 4;
-      }
-    }
-
-    const pushVertex = (
-      x: number,
-      y: number,
-      z: number,
-      nx: number,
-      ny: number,
-      nz: number,
-      r: number,
-      g: number,
-      b: number,
-    ): number => {
-      const index = positions.length / 3;
-      positions.push(x, y, z);
-      normals.push(nx, ny, nz);
-      colors.push(r, g, b, 1);
-      return index;
-    };
-
-    for (let ty = y0; ty < y1; ty++) {
-      for (let tx = x0; tx < x1; tx++) {
-        const i = ty * w + tx;
-        const t = this.state.tiles[i] ?? TILE_GRASS;
-        const top = this.tileColor(t, tx, ty, this.state.cuts[i] ?? 0);
-
-        const y00 = cornerH(tx, ty);
-        const y10 = cornerH(tx + 1, ty);
-        const y11 = cornerH(tx + 1, ty + 1);
-        const y01 = cornerH(tx, ty + 1);
-
-        // One centre vertex per tile keeps the tile height exact for trees and
-        // buildings, while the shared corners make a continuous surface.
-        const centerY = (y00 + y10 + y11 + y01) / 4;
-        const cnx = at(tx - 1, ty) - at(tx + 1, ty);
-        const cnz = at(tx, ty - 1) - at(tx, ty + 1);
-        const cInv = 1 / Math.sqrt(cnx * cnx + 4 + cnz * cnz);
-        const cxN = cnx * cInv;
-        const cyN = 2 * cInv;
-        const czN = cnz * cInv;
-
-        const c00 = cIndex(tx, ty);
-        const c10 = cIndex(tx + 1, ty);
-        const c11 = cIndex(tx + 1, ty + 1);
-        const c01 = cIndex(tx, ty + 1);
-        const n00 = hIndex(tx, ty);
-        const n10 = hIndex(tx + 1, ty);
-        const n11 = hIndex(tx + 1, ty + 1);
-        const n01 = hIndex(tx, ty + 1);
-
-        // Dug cells cut holes in the ground where they cross it. The cut is
-        // exact: the pieces of the fan inside a dug box are dropped, so a
-        // tunnel mouth in a slope opens and the rim follows the ground.
-        const boxes = this.dugBoxes(
-          tx,
-          ty,
-          Math.min(y00, y10, y11, y01),
-          Math.max(y00, y10, y11, y01),
-        );
-        if (boxes.length) {
-          const cv = makeVertex(
-            tx + 0.5, centerY, ty + 0.5,
-            cxN, cyN, czN,
-            top.r, top.g, top.b,
-          );
-          const v00 = makeVertex(
-            tx, y00, ty, nxs[n00], nys[n00], nzs[n00],
-            cornerRgb[c00], cornerRgb[c00 + 1], cornerRgb[c00 + 2],
-          );
-          const v10 = makeVertex(
-            tx + 1, y10, ty, nxs[n10], nys[n10], nzs[n10],
-            cornerRgb[c10], cornerRgb[c10 + 1], cornerRgb[c10 + 2],
-          );
-          const v11 = makeVertex(
-            tx + 1, y11, ty + 1, nxs[n11], nys[n11], nzs[n11],
-            cornerRgb[c11], cornerRgb[c11 + 1], cornerRgb[c11 + 2],
-          );
-          const v01 = makeVertex(
-            tx, y01, ty + 1, nxs[n01], nys[n01], nzs[n01],
-            cornerRgb[c01], cornerRgb[c01 + 1], cornerRgb[c01 + 2],
-          );
-          const tris: Poly[] = [
-            [cv, v00, v10],
-            [cv, v10, v11],
-            [cv, v11, v01],
-            [cv, v01, v00],
-          ];
-          for (const tri of tris) {
-            for (const piece of clipTriOutsideBoxes(tri, boxes)) {
-              const base = positions.length / 3;
-              for (const v of piece) {
-                positions.push(v.x, v.y, v.z);
-                normals.push(v.nx, v.ny, v.nz);
-                colors.push(v.r, v.g, v.b, 1);
-              }
-              for (let q = 1; q + 1 < piece.length; q++) {
-                indices.push(base, base + q, base + q + 1);
-              }
-            }
-          }
-          continue;
-        }
-
-        const ci = pushVertex(
-          tx + 0.5, centerY, ty + 0.5, cxN, cyN, czN, top.r, top.g, top.b,
-        );
-        const i00 = pushVertex(
-          tx, y00, ty, nxs[n00], nys[n00], nzs[n00],
-          cornerRgb[c00], cornerRgb[c00 + 1], cornerRgb[c00 + 2],
-        );
-        const i10 = pushVertex(
-          tx + 1, y10, ty, nxs[n10], nys[n10], nzs[n10],
-          cornerRgb[c10], cornerRgb[c10 + 1], cornerRgb[c10 + 2],
-        );
-        const i11 = pushVertex(
-          tx + 1, y11, ty + 1, nxs[n11], nys[n11], nzs[n11],
-          cornerRgb[c11], cornerRgb[c11 + 1], cornerRgb[c11 + 2],
-        );
-        const i01 = pushVertex(
-          tx, y01, ty + 1, nxs[n01], nys[n01], nzs[n01],
-          cornerRgb[c01], cornerRgb[c01 + 1], cornerRgb[c01 + 2],
-        );
-        indices.push(
-          ci, i00, i10,
-          ci, i10, i11,
-          ci, i11, i01,
-          ci, i01, i00,
-        );
-      }
-    }
-
-    const mesh = new Mesh(`chunk-${cx}-${cy}`, this.scene);
-    const vd = new VertexData();
-    vd.positions = positions;
-    vd.indices = indices;
-    vd.normals = normals;
-    vd.colors = colors;
-    vd.applyToMesh(mesh, false);
-    mesh.material = this.terrainMat;
-    mesh.receiveShadows = true;
-    // The ground also casts shadows: above a cave it is the roof that keeps
-    // the sun off the walls and the floor below it.
-    this.shadow.addShadowCaster(mesh);
-    mesh.isPickable = true;
-    mesh.metadata = { ground: true };
-    mesh.freezeWorldMatrix();
-    return mesh;
-  }
-
-  /** Terrain fan of a tile (the four corners); null outside the map. */
-  private tileFan(tx: number, ty: number): TileFan | null {
-    const w = this.state.w;
-    const h = this.state.h;
-    if (tx < 0 || ty < 0 || tx >= w || ty >= h) return null;
-    return {
-      y00: cornerY(this.state.heights, w, h, tx, ty),
-      y10: cornerY(this.state.heights, w, h, tx + 1, ty),
-      y11: cornerY(this.state.heights, w, h, tx + 1, ty + 1),
-      y01: cornerY(this.state.heights, w, h, tx, ty + 1),
-    };
-  }
-
-  /** Dug cells of a tile whose height range can cut the terrain between minY and maxY. */
-  private dugBoxes(tx: number, ty: number, minY: number, maxY: number): Box[] {
-    const mask = this.state.dug[ty * this.state.w + tx] ?? 0;
-    if (!mask) return [];
-    const boxes: Box[] = [];
-    for (let k = 0; k < LAYER_COUNT; k++) {
-      if (!layerDug(mask, k)) continue;
-      const yb = layerBottomY(k);
-      const yt = layerTopY(k);
-      if (yb < maxY && yt > minY) {
-        boxes.push({ x0: tx, x1: tx + 1, y0: yb, y1: yt, z0: ty, z1: ty + 1 });
-      }
-    }
-    return boxes;
-  }
-
-  /**
-   * Interior faces of the dug cells in one chunk, clipped against the terrain
-   * fan (see cavemesh.ts). A tunnel mouth in a slope is the part of a face
-   * above the terrain edge; the hole in the ground meets the walls and the
-   * ceiling exactly, so no gap is left on a slope.
-   */
-  private buildCave(cx: number, cy: number): Mesh | null {
-    const w = this.state.w;
-    const h = this.state.h;
-    const geom = buildCaveGeometry(
-      {
-        fan: (tx, ty) => this.tileFan(tx, ty),
-        mask: (tx, ty) =>
-          tx < 0 || ty < 0 || tx >= w || ty >= h ? 0 : (this.state.dug[ty * w + tx] ?? 0),
-        color: (tx, ty) => {
-          const t = this.state.tiles[ty * w + tx] ?? TILE_GRASS;
-          const c =
-            t === TILE_ROCK
-              ? Color3.FromHexString('#85847c')
-              : t === TILE_SAND
-                ? Color3.FromHexString('#c9b184')
-                : Color3.FromHexString(SOIL);
-          return [c.r, c.g, c.b];
-        },
-        noise: (tx, ty, k, face) => hashTile(tx, ty, k * 8 + face),
-      },
-      cx * CHUNK,
-      cy * CHUNK,
-      Math.min(cx * CHUNK + CHUNK, w),
-      Math.min(cy * CHUNK + CHUNK, h),
-      LAYER_COUNT,
-      layerBottomY,
-      layerTopY,
-    );
-    if (!geom.indices.length) return null;
-    const mesh = new Mesh(`cave-${cx}-${cy}`, this.scene);
     const vd = new VertexData();
     vd.positions = geom.positions;
-    vd.indices = geom.indices;
     vd.normals = geom.normals;
     vd.colors = geom.colors;
-    vd.applyToMesh(mesh, false);
-    mesh.material = this.caveMat;
-    mesh.receiveShadows = true;
-    mesh.isPickable = true;
-    mesh.metadata = { cave: true };
-    mesh.freezeWorldMatrix();
-    return mesh;
+    vd.indices = geom.indices;
+    vd.applyToMesh(mesh, true);
+    mesh.hasVertexAlpha = false;
+    mesh.refreshBoundingInfo(true);
+    mesh.setEnabled(true);
+  }
+
+  /** First voxel surface hit along the screen ray (dig and fill aim). */
+  aimVoxel(
+    sx: number,
+    sy: number,
+  ): { x: number; y: number; z: number; nx: number; ny: number; nz: number } | null {
+    if (!this.vol) return null;
+    const ray = this.scene.createPickingRay(sx, sy, Matrix.Identity(), this.cam);
+    const dir = ray.direction.normalize();
+    const o = ray.origin;
+    // The third-person camera sits far from the player, so the ray must reach
+    // across the view; the server checks the player's own reach.
+    const hit = this.vol.rayCast(o.x, o.y, o.z, dir.x, dir.y, dir.z, 160);
+    if (!hit) return null;
+    return { x: hit.x, y: hit.y, z: hit.z, nx: hit.nx, ny: hit.ny, nz: hit.nz };
   }
 
   private ensureWater(): void {
@@ -1717,210 +1055,6 @@ export class Renderer3D {
     this.water.receiveShadows = false;
     this.waterSize = { w, h };
     this.buildCoastTexture();
-  }
-
-  /** Rebuilds the transparent water volume inside flooded cave cells. */
-  private ensureCaveWater(): void {
-    const s = this.state;
-    const worldChanged =
-      s.w !== this.caveWorldW ||
-      s.h !== this.caveWorldH ||
-      s.seed !== this.caveWorldSeed ||
-      s.ox !== this.caveWorldOx ||
-      s.oy !== this.caveWorldOy;
-    if (s.waterVer === this.lastCaveWaterVer && !worldChanged) return;
-    this.lastCaveWaterVer = s.waterVer;
-    this.caveWorldW = s.w;
-    this.caveWorldH = s.h;
-    this.caveWorldSeed = s.seed;
-    this.caveWorldOx = s.ox;
-    this.caveWorldOy = s.oy;
-    this.caveWaterMesh?.dispose();
-    this.caveWaterMesh = null;
-    const w = s.w;
-    const h = s.h;
-    if (!w || !h || !this.state.water.size) return;
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const indices: number[] = [];
-    const emitPoly = (poly: Poly): void => {
-      if (poly.length < 3) return;
-      const base = positions.length / 3;
-      for (const v of poly) {
-        positions.push(v.x, v.y, v.z);
-        normals.push(v.nx, v.ny, v.nz);
-      }
-      for (let q = 1; q + 1 < poly.length; q++) indices.push(base, base + q, base + q + 1);
-    };
-    const emitQuad = (
-      a: [number, number, number],
-      b: [number, number, number],
-      c: [number, number, number],
-      d: [number, number, number],
-      nx: number,
-      ny: number,
-      nz: number,
-    ): void => {
-      const base = positions.length / 3;
-      positions.push(...a, ...b, ...c, ...d);
-      for (let q = 0; q < 4; q++) normals.push(nx, ny, nz);
-      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    };
-    const sideOpen = (nx: number, ny: number, k: number): boolean => {
-      if (nx < 0 || ny < 0 || nx >= w || ny >= h) return false;
-      const ni = ny * w + nx;
-      if (isSeaCell(this.state, nx, ny, k)) return false;
-      if ((this.state.water.get(waterCellKey(ni, k)) ?? 0) > 0.002) return false;
-      if (layerDug(this.state.dug[ni] ?? 0, k)) return true;
-      return !(layerBottomY(k) < tileGroundTop(this.state, nx, ny) - 0.02);
-    };
-
-    for (const [key, amt] of this.state.water) {
-      if (!(amt > 0.002)) continue;
-      const i = Math.floor(key / LAYER_COUNT);
-      const k = key % LAYER_COUNT;
-      const tx = i % w;
-      const ty = Math.floor(i / w);
-      if (tx < 0 || ty < 0 || tx >= w || ty >= h || k < 0 || k >= LAYER_COUNT) continue;
-      if (!layerDug(this.state.dug[i] ?? 0, k)) continue;
-      if (isSeaCell(this.state, tx, ty, k)) continue;
-      if (
-        this.state.tiles[i] !== TILE_WATER &&
-        layerBottomY(k) >= tileGroundTop(this.state, tx, ty) - 0.02
-      ) {
-        continue;
-      }
-      const fan = this.tileFan(tx, ty);
-      if (!fan) continue;
-      const b = layerBottomY(k);
-      const yw = b + Math.min(1, amt) * CELL_H;
-      const above = k + 1 < LAYER_COUNT ? (this.state.water.get(waterCellKey(i, k + 1)) ?? 0) : 0;
-
-      // Top surface of this cell, cut by the terrain fan so it never leaves
-      // the cave at a slope mouth or under the sea floor.
-      if (above <= 0.02) {
-        const poly: Poly = [
-          makeVertex(tx, yw, ty + 1, 0, 1, 0, 1, 1, 1),
-          makeVertex(tx + 1, yw, ty + 1, 0, 1, 0, 1, 1, 1),
-          makeVertex(tx + 1, yw, ty, 0, 1, 0, 1, 1, 1),
-          makeVertex(tx, yw, ty, 0, 1, 0, 1, 1, 1),
-        ];
-        for (const piece of clipByTerrain(poly, fan, tx, ty)) emitPoly(piece);
-      }
-
-      // Vertical faces where the water meets dry open air (a tunnel mouth or
-      // a freshly dug neighbour tile). Against earth or sea water no face is
-      // needed: the wall hides it, or the water is continuous.
-      if (sideOpen(tx - 1, ty, k)) {
-        emitQuad([tx, b, ty], [tx, b, ty + 1], [tx, yw, ty + 1], [tx, yw, ty], -1, 0, 0);
-      }
-      if (sideOpen(tx + 1, ty, k)) {
-        emitQuad([tx + 1, b, ty + 1], [tx + 1, b, ty], [tx + 1, yw, ty], [tx + 1, yw, ty + 1], 1, 0, 0);
-      }
-      if (sideOpen(tx, ty - 1, k)) {
-        emitQuad([tx + 1, b, ty], [tx, b, ty], [tx, yw, ty], [tx + 1, yw, ty], 0, 0, -1);
-      }
-      if (sideOpen(tx, ty + 1, k)) {
-        emitQuad([tx, b, ty + 1], [tx + 1, b, ty + 1], [tx + 1, yw, ty + 1], [tx, yw, ty + 1], 0, 0, 1);
-      }
-    }
-
-    if (!indices.length) return;
-    const mesh = new Mesh('cave-water', this.scene);
-    const vd = new VertexData();
-    vd.positions = positions;
-    vd.normals = normals;
-    vd.indices = indices;
-    vd.applyToMesh(mesh, false);
-    mesh.material = this.caveWaterMat;
-    mesh.isPickable = false;
-    mesh.receiveShadows = false;
-    mesh.freezeWorldMatrix();
-    this.caveWaterMesh = mesh;
-  }
-
-  /** Creates and removes stream meshes and droplets for active inflows. */
-  private syncWaterFlows(): void {
-    if (this.state.flowsVer === this.lastFlowsVer) return;
-    this.lastFlowsVer = this.state.flowsVer;
-    const flows = [...this.state.flows.values()];
-    const sig = flows
-      .map(
-        (f) =>
-          `${f.id}:${f.x.toFixed(2)},${f.y.toFixed(2)},${f.z.toFixed(2)},${f.dx},${f.dy},${f.dz},${f.kind}`,
-      )
-      .join('|');
-    if (sig === this.flowSig) return;
-    this.flowSig = sig;
-    for (const v of this.flowVisuals.values()) {
-      v.ps.stop();
-      v.ps.dispose();
-      v.stream.dispose();
-    }
-    this.flowVisuals.clear();
-    for (const f of flows) this.createFlowVisual(f);
-  }
-
-  private createFlowVisual(f: WaterFlowInfo): void {
-    const origin = new Vector3(f.x, f.y, f.z);
-    const dir = new Vector3(f.dx, f.dy, f.dz);
-    if (dir.lengthSquared() < 1e-4) dir.set(0, -1, 0);
-    dir.normalize();
-    let len = 0.8;
-    if (f.dy < -0.5) {
-      // Falling stream: stop at the water surface in this tile when there is one.
-      const tx = Math.floor(f.x);
-      const ty = Math.floor(f.z);
-      let surf: number | null = null;
-      if (tx >= 0 && ty >= 0 && tx < this.state.w && ty < this.state.h) {
-        const i = ty * this.state.w + tx;
-        for (let k = 0; k < LAYER_COUNT; k++) {
-          const a = this.state.water.get(waterCellKey(i, k)) ?? 0;
-          if (a <= 0.02) continue;
-          const sy = layerBottomY(k) + Math.min(1, a) * CELL_H;
-          if (sy <= f.y + 0.12 && (surf === null || sy > surf)) surf = sy;
-        }
-      }
-      len = surf !== null ? Math.max(0.15, Math.min(2.8, f.y - surf + 0.04)) : 0.9;
-    } else if (Math.abs(f.dy) < 0.5) {
-      len = 0.7;
-    } else {
-      len = 0.6;
-    }
-    const end = origin.add(dir.scale(len));
-    if (Math.abs(f.dy) < 0.5) end.y = origin.y - Math.min(0.35, len * 0.55);
-    const radius = Math.min(0.062, Math.max(0.034, len * 0.046));
-    const stream = MeshBuilder.CreateTube(
-      `flow-stream-${f.id}`,
-      { path: [origin, end], radius, tessellation: 8, updatable: false },
-      this.scene,
-    );
-    stream.material = this.flowMat;
-    stream.isPickable = false;
-
-    const ps = new ParticleSystem(`flow-ps-${f.id}`, 160, this.scene);
-    ps.particleTexture = this.flameTex;
-    ps.emitter = origin;
-    ps.minEmitBox = new Vector3(-0.05, -0.05, -0.05);
-    ps.maxEmitBox = new Vector3(0.05, 0.05, 0.05);
-    ps.color1 = new Color4(0.8, 0.95, 1, 0.85);
-    ps.color2 = new Color4(0.55, 0.82, 0.94, 0.65);
-    ps.colorDead = new Color4(0.5, 0.8, 0.92, 0);
-    ps.minSize = 0.035;
-    ps.maxSize = 0.1;
-    ps.minLifeTime = 0.24;
-    ps.maxLifeTime = 0.55;
-    ps.emitRate = f.kind === 'vein' ? 55 : 85;
-    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
-    ps.gravity = new Vector3(0, f.dy < -0.5 ? -8.5 : -4.2, 0);
-    const spread = 0.12;
-    ps.direction1 = new Vector3(f.dx - spread, f.dy - 0.1, f.dz - spread);
-    ps.direction2 = new Vector3(f.dx + spread, f.dy + 0.05, f.dz + spread);
-    ps.minEmitPower = 0.4;
-    ps.maxEmitPower = 1.15;
-    ps.updateSpeed = 0.016;
-    ps.start();
-    this.flowVisuals.set(f.id, { stream, ps });
   }
 
   private buildCoastTexture(): void {
@@ -1995,7 +1129,7 @@ export class Renderer3D {
       data[i * 4 + 1] = v;
       data[i * 4 + 2] = v;
       // Alpha is the surface-water mask read by the ocean shader: it stops
-      // the ocean plane at the beach and keeps it out of dry land caves.
+      // the ocean plane at the beach.
       data[i * 4 + 3] = isWater ? 255 : 0;
     }
     this.depthTex?.dispose();
@@ -2306,7 +1440,6 @@ export class Renderer3D {
           phase: 0,
           lastName: p.name,
           lastBoat: p.boat,
-          dustAt: 0,
         };
         this.avatars.set(p.id, rec);
       }
@@ -2347,29 +1480,6 @@ export class Renderer3D {
       }
       const t = Math.max(0, Math.min(1, (now - rec.segAt) / rec.segMs));
       Vector3.LerpToRef(rec.segStart, rec.goal, t, rec.pos);
-      if (p.id === this.state.youId) {
-        // The local body jumps and falls at once, without waiting for a packet.
-        if (this.localAir) {
-          const air = airStep(this.state, rec.pos.x, rec.pos.z, this.localAlt, this.localVz, dt);
-          this.localAlt = air.alt;
-          this.localVz = air.vz;
-          const surface = this.floorY(rec.pos.x, rec.pos.z, this.localAlt, p.boat);
-          if (this.localAlt <= surface) {
-            this.localAlt = surface;
-            if (bufferedJump(this.jumpAt, now) && canRise(this.state, rec.pos.x, rec.pos.z, surface)) {
-              // Space came a moment before the landing: rise again at once.
-              this.jumpAt = 0;
-              this.localVz = JUMP_SPEED;
-            } else {
-              this.localAir = false;
-              this.localVz = 0;
-            }
-          }
-          rec.pos.y = this.localAlt;
-        } else {
-          this.localAlt = rec.pos.y;
-        }
-      }
       rec.avatar.root.position.copyFrom(rec.pos);
 
       if (p.moving) {
@@ -2384,20 +1494,11 @@ export class Renderer3D {
       }
       rec.avatar.root.rotation.y = rec.yaw;
 
-      if (p.act && p.act.kind === 'dig' && now - rec.dustAt > 240 && p.act.x !== undefined && p.act.y !== undefined) {
-        rec.dustAt = now;
-        const dy =
-          p.act.layer !== undefined
-            ? layerBottomY(Math.max(0, p.act.layer - 1)) + 0.4
-            : this.tileY(p.act.x, p.act.y) + 0.15;
-        this.emitDust(p.act.x + 0.5, dy, p.act.y + 0.5, p.id === this.state.youId ? 9 : 4);
-      }
-
       if (rec.avatar.animated) {
         // The clips animate the body: idle, walk and run. In the air the body
         // holds the pose it had when it left the ground.
         const surface = this.floorY(rec.pos.x, rec.pos.z, rec.pos.y, p.boat);
-        const inAir = p.id === this.state.youId ? this.localAir : p.alt > surface + 0.25;
+        const inAir = p.alt > surface + 0.25;
         rec.avatar.setMotion(p.boat ? 'idle' : inAir ? 'air' : p.moving ? (p.running ? 'run' : 'walk') : 'idle');
       } else if (rec.avatar.legL && rec.avatar.legR && rec.avatar.armL && rec.avatar.armR) {
         const swing = p.moving ? Math.sin(rec.phase) * 0.7 : Math.sin(rec.phase) * 0.04;
@@ -2406,13 +1507,7 @@ export class Renderer3D {
 
         const armBase = p.moving ? -swing * 0.8 : 0;
         let armSwing = 0;
-        if (p.act) {
-          if (p.act.kind === 'dig') {
-            armSwing = Math.sin(now * 0.02) * 1.1 - 0.5;
-          } else {
-            armSwing = Math.sin(now * 0.012) * 1.0 - 0.3;
-          }
-        }
+        if (p.act) armSwing = Math.sin(now * 0.012) * 1.0 - 0.3;
         rec.avatar.armR.rotation.x = armSwing || armBase;
         rec.avatar.armL.rotation.x = -armBase * 0.9;
       }
@@ -2421,6 +1516,8 @@ export class Renderer3D {
       rec.avatar.root.position.y = rec.pos.y + bob;
       // In first person the local body must not block the camera.
       rec.avatar.root.setEnabled(!(this.firstPerson && p.id === this.state.youId));
+      // Other players carry the torch in their hand when it is night outside.
+      if (p.id !== this.state.youId) rec.avatar.torch.setEnabled(this.nightAt(now) > 0.2);
 
       if (p.boat) {
         rec.avatar.root.rotation.z = Math.sin(now * 0.002 + p.x) * 0.03;
@@ -2435,29 +1532,26 @@ export class Renderer3D {
       this.avatars.delete(id);
     }
 
-    // Torch of the local player: it lights the ground at night, and the walls
-    // only when the feet are inside a dug cave cell. The roof already keeps
-    // the sun out through the shadow of the ground above it.
+    // Torch of the local player, in the hand: it is lit whenever the place is
+    // dark — at night outside, or inside a cave or tunnel under an earth roof.
     const you = this.state.you();
     const local = you ? this.avatars.get(you.id) : null;
-    let inDug = 0;
-    if (local && you && !you.boat) {
-      const tx = Math.floor(local.pos.x);
-      const ty = Math.floor(local.pos.z);
-      const k = layerOfY(local.pos.y + 1e-6);
-      if (tx >= 0 && ty >= 0 && tx < this.state.w && ty < this.state.h && k >= 0 && k < LAYER_COUNT) {
-        const mask = this.state.dug[ty * this.state.w + tx] ?? 0;
-        if (layerDug(mask, k)) inDug = 1;
-      }
+    let underRoofNow = 0;
+    let ceil = Infinity;
+    if (local && you && !you.boat && this.vol) {
+      const px = local.pos.x;
+      const pz = local.pos.z;
+      if (this.vol.roofed(px, local.pos.y + 1.2, pz, 14)) underRoofNow = 1;
+      const up = this.vol.rayCast(px, local.pos.y + 0.4, pz, 0, 1, 0, 4);
+      if (up) ceil = up.y;
     }
-    this.insideCell += (inDug - this.insideCell) * Math.min(1, dt * 9);
-    const ceil = local && inDug ? ceilingAt(this.state, local.pos.x, local.pos.z, local.pos.y) : Infinity;
+    this.underRoof += (underRoofNow - this.underRoof) * Math.min(1, dt * 9);
     if (local) {
       const night = this.nightAt(now);
-      const on = night > 0.2 || this.insideCell > 0.15;
+      const on = night > 0.2 || this.underRoof > 0.15;
       local.avatar.torch.setEnabled(on);
       const flicker = 0.85 + Math.sin(now * 0.013) * 0.08 + Math.sin(now * 0.031) * 0.05;
-      this.torchLight.intensity = on ? (night * 3.1 + this.insideCell * 2.4) * flicker : 0;
+      this.torchLight.intensity = on ? Math.max(0.65, night * 3.1 + this.underRoof * 2.4) * flicker : 0;
       const handY = ceil === Infinity ? local.pos.y + 1.9 : Math.min(local.pos.y + 1.9, Math.max(local.pos.y + 0.25, ceil - 0.3));
       this.torchLight.position.set(
         local.pos.x + Math.cos(local.yaw) * 0.2,
@@ -2469,15 +1563,8 @@ export class Renderer3D {
     }
   }
 
-  private emitDust(x: number, y: number, z: number, count: number): void {
-    if (performance.now() - this.dustAt < 90) return;
-    this.dustAt = performance.now();
-    this.dust.emitter = new Vector3(x, y, z);
-    this.dust.manualEmitCount = count;
-  }
-
-  private nightAt(now: number): number {
-    const hour = dayHour(now);
+  private nightAt(_now: number): number {
+    const hour = dayHour();
     const elev = Math.sin(((hour - 6) / 12) * Math.PI);
     return clamp(-elev / 0.45, 0, 1);
   }
@@ -2678,15 +1765,18 @@ export class Renderer3D {
     const local = you ? this.avatars.get(you.id) : undefined;
     const px = local ? local.pos.x : you?.x ?? 0;
     const pz = local ? local.pos.z : you?.y ?? 0;
-    const baseY = local ? local.pos.y : you ? this.floorY(you.x, you.y, you.alt, you.boat) : 0;
+    const baseY = local ? local.pos.y : you ? you.alt : 0;
 
     if (this.firstPerson) {
       this.cam.fov = clamp(0.86 / clamp(this.camera.zoom, 0.7, 1.9), 0.45, 1.15);
       if (you) {
-        // The player body is 1.8 m tall: its eyes sit near 1.65 m. A cave cell
-        // is 2.24 m high, so the body stands upright; the cap still keeps the
-        // eyes under any lower ceiling.
-        const ceil = ceilingAt(this.state, px, pz, baseY);
+        // The player body is 1.8 m tall: its eyes sit near 1.65 m. The cap
+        // keeps the eyes under any low ceiling.
+        let ceil = Infinity;
+        if (this.vol) {
+          const up = this.vol.rayCast(px, baseY + 0.4, pz, 0, 1, 0, 4);
+          if (up) ceil = up.y;
+        }
         const eyeH = ceil === Infinity ? 1.65 : Math.min(1.65, Math.max(0.25, ceil - baseY - 0.15));
         const eye = baseY + eyeH;
         const sinB = Math.sin(this.cam.beta);
@@ -2717,7 +1807,7 @@ export class Renderer3D {
   }
 
   private updateDaylight(now: number): void {
-    const hour = dayHour(now);
+    const hour = dayHour();
     const ang = ((hour - 6) / 12) * Math.PI;
     const elev = Math.sin(ang);
     const night = clamp(-elev / 0.45, 0, 1);
@@ -2792,20 +1882,6 @@ export class Renderer3D {
       d.mapSize.set(this.state.w, this.state.h);
       this.waterMat.setVector2('uMapSize', d.mapSize);
       this.waterMat.setTexture('uDepth', this.depthTex);
-    }
-    if (this.caveWaterMesh) {
-      this.caveWaterMat.setMatrix('world', Matrix.Identity());
-      this.caveWaterMat.setMatrix('viewProjection', this.scene.getTransformMatrix());
-      this.caveWaterMat.setFloat('uTime', now * 0.001);
-      this.caveWaterMat.setVector3('uCamPos', this.cam.position);
-      this.caveWaterMat.setVector3('uSunDir', d.vSunDir);
-      this.caveWaterMat.setVector3('uSunColor', d.vSunColor);
-      this.caveWaterMat.setFloat('uSunUp', sunUp);
-      this.caveWaterMat.setVector3('uHorizon', d.vHorizon);
-      this.caveWaterMat.setVector3('uFogColor', d.vFog);
-      this.caveWaterMat.setFloat('uFogDensity', this.scene.fogDensity);
-      this.caveWaterMat.setVector3('uTorchPos', this.torchLight.position);
-      this.caveWaterMat.setFloat('uTorchPower', Math.min(1.6, this.torchLight.intensity / 3));
     }
   }
 }

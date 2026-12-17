@@ -5,11 +5,10 @@ import type {
   PlayerInfo,
   StructureInfo,
   TickMsg,
-  WaterFlowInfo,
+  VoxelEdit,
   WelcomeMsg,
   WorldMsg,
 } from '../shared/types.ts';
-import { cleanDug } from '../shared/constants.ts';
 import { generateWorld } from '../shared/worldgen.ts';
 
 /** A tree that was just cut, with the moment it happened. */
@@ -34,19 +33,9 @@ export class ClientState {
   spawnY = 0;
   tiles: number[] = [];
   heights: number[] = [];
-  /** Dig cuts per tile (0 = original ground). */
-  cuts: number[] = [];
-  /** Dug underground layers per tile: one bit per layer (see constants.ts). */
-  dug: number[] = [];
-  /** Flooded cave layer cells: key (tile * LAYER_COUNT + layer) -> amount 0..1. */
-  water = new Map<number, number>();
-  /** Active water inflows, by id. */
-  flows = new Map<number, WaterFlowInfo>();
-  /** Goes up when the flow list is replaced. */
-  flowsVer = 0;
-  /** Goes up when cave water changes: the render rebuilds the cave water mesh. */
-  waterVer = 0;
-  /** Goes up when the ground changes: the render rebuilds shadow, colors and mesh. */
+  /** Smooth voxel edits applied to the terrain, in order. */
+  voxelEdits: VoxelEdit[] = [];
+  /** Goes up when the ground changes (new room or grown map): the render rebuilds it. */
   terrainVer = 0;
   nodes = new Map<number, NodeInfo>();
   /** Node lookup by tile index, so hover and clicks do not scan every node. */
@@ -76,12 +65,7 @@ export class ClientState {
     this.spawnY = m.spawnY ?? Math.floor(m.h / 2);
     this.tiles = m.tiles;
     this.heights = m.heights;
-    this.cuts = m.cuts ?? new Array<number>(m.w * m.h).fill(0);
-    this.dug = (m.dug ?? new Array<number>(m.w * m.h).fill(0)).map((v) => cleanDug(v));
-    this.water = new Map((m.water ?? []).map(([key, a]) => [key, a]));
-    this.flows = new Map((m.flows ?? []).map((f) => [f.id, f]));
-    this.flowsVer++;
-    this.waterVer++;
+    this.voxelEdits = (m.voxelEdits ?? []).map((e) => ({ ...e }));
     this.terrainVer++;
     this.nodes = new Map(m.nodes.map((n) => [n.id, n]));
     this.rebuildNodeTiles();
@@ -112,25 +96,8 @@ export class ClientState {
         this.nodes.set(n.id, n);
         if (this.w) this.nodeTiles.set(n.y * this.w + n.x, n);
       }
-    if (m.terrain?.length) {
-      for (const e of m.terrain) {
-        this.heights[e.i] = e.h;
-        this.tiles[e.i] = e.t;
-        if (this.cuts.length > e.i) this.cuts[e.i] = e.c;
-        if (this.dug.length > e.i) this.dug[e.i] = cleanDug(e.dug);
-      }
-      this.terrainVer++;
-    }
-    if (m.water?.length) {
-      for (const [key, a] of m.water) {
-        if (a > 0.0005) this.water.set(key, a);
-        else this.water.delete(key);
-      }
-      this.waterVer++;
-    }
-    if (m.flows) {
-      this.flows = new Map(m.flows.map((f) => [f.id, f]));
-      this.flowsVer++;
+    if (m.voxel?.length) {
+      for (const e of m.voxel) this.voxelEdits.push({ ...e });
     }
     if (m.structures) for (const s of m.structures) this.structures.set(s.id, s);
     if (m.removed) for (const id of m.removed) this.structures.delete(id);
@@ -143,8 +110,7 @@ export class ClientState {
 
   /**
    * The map grew. The ground is rebuilt from the seed (the same math as the
-   * server) and everything the player changed (pits, open veins) moves to the
-   * new grid.
+   * server) and the smooth voxel edits move to the new grid.
    */
   applyWorld(m: WorldMsg): void {
     if (!this.w || !this.seed) return;
@@ -155,20 +121,9 @@ export class ClientState {
     const gen = generateWorld(this.seed, nw, nh, m.ox, m.oy, this.spawnX, this.spawnY);
     const tiles = gen.tiles;
     const heights = gen.heights;
-    const cuts = new Array<number>(nw * nh).fill(0);
-    const dug = new Array<number>(nw * nh).fill(0);
-    for (let y = 0; y < this.h; y++) {
-      for (let x = 0; x < this.w; x++) {
-        const oi = y * this.w + x;
-        const c = this.cuts[oi] ?? 0;
-        const d = this.dug[oi] ?? 0;
-        if (!c && !d) continue;
-        const ni = (y + addT) * nw + (x + addL);
-        cuts[ni] = c;
-        dug[ni] = d;
-        tiles[ni] = this.tiles[oi];
-        heights[ni] = this.heights[oi];
-      }
+    for (const e of this.voxelEdits) {
+      e.x += addL;
+      e.z += addT;
     }
     this.w = nw;
     this.h = nh;
@@ -176,13 +131,6 @@ export class ClientState {
     this.oy = m.oy;
     this.tiles = tiles;
     this.heights = heights;
-    this.cuts = cuts;
-    this.dug = dug;
-    // The server sends the full wet-cell list in the same tick as the grown map.
-    this.water = new Map();
-    this.flows = new Map();
-    this.flowsVer++;
-    this.waterVer++;
     // Resources: keep what was already gathered and add the new band.
     const nodes = new Map<number, NodeInfo>();
     for (const n of gen.nodes) nodes.set(n.id, { id: n.id, type: n.type, x: n.x, y: n.y, gone: false, regrowAt: 0 });

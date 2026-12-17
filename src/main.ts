@@ -1,17 +1,6 @@
 import './style.css';
-import {
-  BUILD_RANGE,
-  DIG_RANGE,
-  INTERACT_RANGE,
-  LAYER_COUNT,
-  TOKEN_RE,
-  caveCellBits,
-  caveTopLayer,
-  layerOfY,
-  layerTopY,
-} from '../shared/constants.ts';
-import { cornerY, groundY } from '../shared/terrain.ts';
-import { NODES, buildDef, itemName, toolTier } from '../shared/data.ts';
+import { BUILD_RANGE, DIG_RANGE, INTERACT_RANGE, TOKEN_RE } from '../shared/constants.ts';
+import { NODES, TOOL_NAMES, buildDef, itemName, toolTier } from '../shared/data.ts';
 import {
   TILE_GRASS,
   TILE_WATER,
@@ -39,6 +28,12 @@ const WALK_AIM = 1.5;
 const WALK_TURN = Math.PI / 3.6;
 /** How long the body walks at a side point before it tries the other side. */
 const WALK_VIA_MS = 900;
+/** Radius of the dig and fill ball on the smooth voxel terrain, in metres. */
+const DIG_RADIUS = 0.85;
+/** Radius of the level patch on the smooth voxel terrain, in metres. */
+const LEVEL_RADIUS = 1.6;
+/** Milliseconds between bites while the dig button stays held. */
+const DIG_EVERY_MS = 170;
 
 /**
  * A new token for this browser. `crypto.randomUUID` only exists in a secure
@@ -80,7 +75,7 @@ class Game implements GameRef {
   renderer: Renderer3D;
   ui: UI;
   placement: string | null = null;
-  digMode: 'dig' | 'fill' | 'plant' | null = null;
+  digMode: 'dig' | 'fill' | 'level' | 'plant' | null = null;
   panel: PanelState | null = null;
 
   private canvas: HTMLCanvasElement;
@@ -109,20 +104,20 @@ class Game implements GameRef {
   private panning: { x: number; y: number } | null = null;
   /** The frame rate readout of `?fps=1`; null when the flag is off. */
   private fpsMeter: ((now: number) => void) | null = null;
-  /** `?cave=test`: draw a test cave shape near the player (client only). */
-  private caveTest = false;
   /** Resource under the pointer, from the last mouse ray pick. */
   private hoverNode: NodeInfo | null = null;
   /** Last tooltip contents, so mouse movement only moves the box. */
   private tooltipSig = '';
   /** Time of the last crosshair ray pick in first person. */
   private aimAt = 0;
+  /** Left mouse held in dig or fill mode: keeps carving where the pointer aims. */
+  private digHolding = false;
+  private digNextAt = 0;
 
   constructor() {
     this.canvas = document.getElementById('game') as HTMLCanvasElement;
     this.renderer = new Renderer3D(this.canvas, this.state);
     this.ui = new UI(this);
-    this.caveTest = new URLSearchParams(location.search).get('cave') === 'test';
 
     this.net.onWelcome = (m) => this.onWelcome(m);
     this.net.onTick = (m) => this.onTick(m);
@@ -165,15 +160,21 @@ class Game implements GameRef {
     if (kind && this.renderer.hover) this.refreshGhost();
   }
 
-  setDigMode(mode: 'dig' | 'fill' | 'plant' | null): void {
+  setDigMode(mode: 'dig' | 'fill' | 'level' | 'plant' | null): void {
     const next = this.digMode === mode ? null : mode;
     this.digMode = next;
     if (next) this.placement = null;
     this.renderer.ghost = null;
     this.ui.applyPlacement();
-    if (next === 'dig') this.toast('Dig mode: click the ground, or a slope face to open a cave cell.', 'info');
-    else if (next === 'fill') this.toast('Fill mode: click a hole, open ground or a dug cave cell.', 'info');
+    if (next === 'dig') this.toast('Dig mode: click or hold the ground to dig out a ball of earth. Any material works.', 'info');
+    else if (next === 'fill') this.toast('Fill mode: click a hole to put a ball of soil back.', 'info');
+    else if (next === 'level') this.toast('Level mode: click the ground to level the area to that height.', 'info');
     else if (next === 'plant') this.toast('Plant mode: click open ground. Uses 1 sapling.', 'info');
+  }
+
+  /** True in dig, fill and level modes: the pointer aims at the voxel surface. */
+  private isVoxelMode(): boolean {
+    return this.digMode === 'dig' || this.digMode === 'fill' || this.digMode === 'level';
   }
 
   /** Enter or leave the boat. The server checks water, land and the item. */
@@ -218,7 +219,6 @@ class Game implements GameRef {
   private jump(): void {
     if (!this.joined) return;
     if (this.state.you()?.boat) return;
-    this.renderer.jump();
     this.send({ t: 'jump' });
   }
 
@@ -250,13 +250,11 @@ class Game implements GameRef {
       const name = (nameInput.value.trim() || 'Anonymous').slice(0, 16);
       const room = sanitizeRoom(roomInput.value) || 'colonia';
       localStorage.setItem(NAME_KEY, name);
-      // Keep the test flags (`?hora=22`, `?cave=test`) when the join rewrites the address.
+      // Keep the clock test flag (`?hora=22`) when the join rewrites the address.
       const params = new URLSearchParams(location.search);
       const hora = params.get('hora');
       const clock = hora === null ? '' : `&hora=${encodeURIComponent(hora)}`;
-      const cave = params.get('cave');
-      const caveArg = cave === null ? '' : `&cave=${encodeURIComponent(cave)}`;
-      history.replaceState(null, '', `?sala=${encodeURIComponent(room)}${clock}${caveArg}`);
+      history.replaceState(null, '', `?sala=${encodeURIComponent(room)}${clock}`);
       this.token = getToken();
       document.getElementById('join')?.classList.add('hidden');
       document.getElementById('loading')?.classList.remove('hidden');
@@ -287,113 +285,7 @@ class Game implements GameRef {
     for (const c of m.chat) this.ui.chat(c.from, c.color, c.text, !c.from);
     const you = this.state.you();
     if (you) this.renderer.focus(you.x, you.y);
-    if (this.caveTest) this.applyCaveTest();
     this.toast('Welcome to the colony. The map belongs to everyone.', 'good');
-  }
-
-  /**
-   * `?cave=test`: a two-layer tunnel, three tiles long, dug into the side of a
-   * hill near the player. The search picks a slope where the tunnel mouth in
-   * the terrain is tall and the hill covers the tunnel with a roof. Only this
-   * client sees it: it checks the cave render and never reaches the server or
-   * the save.
-   */
-  private applyCaveTest(): void {
-    const s = this.state;
-    const you = s.you();
-    if (!you || !s.w || !s.h) return;
-    const fanAt = (tx: number, ty: number): { y00: number; y10: number; y11: number; y01: number } | null => {
-      if (tx < 0 || ty < 0 || tx >= s.w || ty >= s.h) return null;
-      if (s.tiles[ty * s.w + tx] === TILE_WATER) return null;
-      if ((s.cuts[ty * s.w + tx] ?? 0) < 0) return null;
-      return {
-        y00: cornerY(s.heights, s.w, s.h, tx, ty),
-        y10: cornerY(s.heights, s.w, s.h, tx + 1, ty),
-        y11: cornerY(s.heights, s.w, s.h, tx + 1, ty + 1),
-        y01: cornerY(s.heights, s.w, s.h, tx, ty + 1),
-      };
-    };
-    const centerY = (tx: number, ty: number): number =>
-      groundY(s.heights, s.w, s.h, tx + 0.5, ty + 0.5);
-    const px = Math.floor(you.x);
-    const py = Math.floor(you.y);
-    const dirs: [number, number][] = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ];
-    let best: { bx: number; by: number; dx: number; dy: number; k: number; score: number } | null = null;
-    for (let ty = Math.max(0, py - 20); ty <= Math.min(s.h - 1, py + 20); ty++) {
-      for (let tx = Math.max(0, px - 20); tx <= Math.min(s.w - 1, px + 20); tx++) {
-        const dist = Math.hypot(tx - px, ty - py);
-        if (dist > 20) continue;
-        const f = fanAt(tx, ty);
-        if (!f) continue;
-        if (centerY(tx, ty) < 5) continue;
-        for (const [dx, dy] of dirs) {
-          // The tunnel enters the hill here and goes in (dx, dy); the mouth is
-          // on the side that faces the open ground behind it.
-          if (!fanAt(tx - dx, ty - dy)) continue;
-          let e0: number;
-          let e1: number;
-          if (dx === 1) {
-            e0 = f.y00;
-            e1 = f.y01;
-          } else if (dx === -1) {
-            e0 = f.y10;
-            e1 = f.y11;
-          } else if (dy === 1) {
-            e0 = f.y00;
-            e1 = f.y10;
-          } else {
-            e0 = f.y01;
-            e1 = f.y11;
-          }
-          const k = caveTopLayer(layerOfY(Math.min(e0, e1) - 0.001));
-          if (k < 2 || k > LAYER_COUNT - 2) continue;
-          const yt = layerTopY(k);
-          // The mouth is the part of the face above the slope edge.
-          const mouth = yt - Math.max(e0, e1);
-          if (mouth < 0.2) continue;
-          // The hill must cover all three tiles with a roof above the cell.
-          let roof = Infinity;
-          for (let t = 0; t < 3; t++) {
-            const cx = tx + dx * t;
-            const cy = ty + dy * t;
-            if (!fanAt(cx, cy)) {
-              roof = -Infinity;
-              break;
-            }
-            roof = Math.min(roof, centerY(cx, cy) - yt);
-          }
-          if (roof < 0.05) continue;
-          const score = mouth * 1.5 + roof * 0.5 - dist * 0.04;
-          if (!best || score > best.score) best = { bx: tx, by: ty, dx, dy, k, score };
-        }
-      }
-    }
-    const digCell = (tx: number, ty: number, k: number): void => {
-      if (tx < 0 || ty < 0 || tx >= s.w || ty >= s.h) return;
-      if (!Number.isInteger(k) || k < 0 || k >= LAYER_COUNT) return;
-      const top = caveTopLayer(k);
-      const i = ty * s.w + tx;
-      s.dug[i] = (s.dug[i] ?? 0) | caveCellBits(top);
-    };
-    if (best) {
-      for (let t = 0; t < 3; t++) digCell(best.bx + best.dx * t, best.by + best.dy * t, best.k);
-      s.terrainVer++;
-      this.toast(`Cave test: tunnel mouth at tile ${best.bx}, ${best.by}.`, 'info');
-      return;
-    }
-    // No hill nearby: a small shaft four cells deep on the tile beside the player.
-    const bx = px + 2;
-    const by = py;
-    if (bx < 0 || by < 0 || bx >= s.w || by >= s.h) return;
-    const top = caveTopLayer(layerOfY(centerY(bx, by) - 0.001));
-    for (let d = 0; d < 4; d++) digCell(bx, by, top - d * 2);
-    s.terrainVer++;
-    this.toast(`Cave test: shaft at tile ${bx}, ${by}.`, 'info');
   }
 
   private onTick(m: TickMsg): void {
@@ -438,6 +330,8 @@ class Game implements GameRef {
         this.setDigMode('dig');
       } else if (k === 'r') {
         this.setDigMode('fill');
+      } else if (k === 'l') {
+        this.setDigMode('level');
       } else if (k === 'p') {
         // P is the direct switch between the two camera views.
         this.toggleFirstPerson();
@@ -482,9 +376,8 @@ class Game implements GameRef {
       }
       // A canopy belongs to its tree: hover the leaves and the tree lights up.
       // During build/dig the target tile wins, so the ghost stays on the map.
-      if (this.digMode === 'dig' || this.digMode === 'fill') {
-        const aim = this.renderer.aimTerrain(this.mouse.x, this.mouse.y, this.digMode === 'fill');
-        this.renderer.hover = aim ? { x: aim.x, y: aim.y } : null;
+      if (this.isVoxelMode()) {
+        this.renderer.hover = null;
         this.hoverNode = null;
       } else {
         const hit = this.renderer.pickTileAndNode(this.mouse.x, this.mouse.y);
@@ -535,6 +428,10 @@ class Game implements GameRef {
         if (e.button !== 0) return;
         const rect = this.canvas.getBoundingClientRect();
         this.pointerAction(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (this.digMode === 'dig' || this.digMode === 'fill') {
+          this.digHolding = true;
+          this.digNextAt = performance.now() + DIG_EVERY_MS;
+        }
         return;
       }
       if (e.button === 1) {
@@ -550,9 +447,14 @@ class Game implements GameRef {
       }
       if (e.button !== 0) return;
       this.pointerAction(e.clientX, e.clientY);
+      if (this.digMode === 'dig' || this.digMode === 'fill') {
+        this.digHolding = true;
+        this.digNextAt = performance.now() + DIG_EVERY_MS;
+      }
     });
 
     const endPan = (): void => {
+      this.digHolding = false;
       if (!this.panning) return;
       this.panning = null;
       this.canvas.classList.remove('panning');
@@ -560,6 +462,9 @@ class Game implements GameRef {
     this.canvas.addEventListener('pointerup', endPan);
     this.canvas.addEventListener('pointercancel', endPan);
     window.addEventListener('blur', endPan);
+    window.addEventListener('pointerup', () => {
+      this.digHolding = false;
+    });
 
     this.canvas.addEventListener('pointermove', (e) => {
       if (this.panning) {
@@ -677,15 +582,42 @@ class Game implements GameRef {
     jumpBtn?.addEventListener('pointerleave', endJump);
   }
 
+  /** Smooth voxel dig or fill at a screen point: a sphere of earth where it aims. */
+  private voxelDig(sx: number, sy: number): void {
+    const you = this.state.you();
+    if (!you) return;
+    const aim = this.renderer.aimVoxel(sx, sy);
+    if (!aim) return;
+    const dist = Math.hypot(aim.x - you.x, aim.y - (you.alt + 1.62), aim.z - you.y);
+    if (dist > 10.5) {
+      this.toast('Get closer with WASD, the arrow keys or the joystick.', 'bad');
+      return;
+    }
+    this.send({
+      t: 'sphereDig',
+      ...aim,
+      r: this.digMode === 'level' ? LEVEL_RADIUS : DIG_RADIUS,
+      fill: this.digMode === 'fill',
+      level: this.digMode === 'level',
+    });
+  }
+
+  /** Held mouse in dig or fill mode: one bite every DIG_EVERY_MS. */
+  private digHold(now: number): void {
+    if (!this.digHolding || (this.digMode !== 'dig' && this.digMode !== 'fill')) return;
+    if (now < this.digNextAt) return;
+    this.digNextAt = now + DIG_EVERY_MS;
+    if (this.renderer.firstPerson) {
+      this.voxelDig(this.canvas.clientWidth / 2, this.canvas.clientHeight / 2);
+    } else {
+      this.voxelDig(this.mouse.x, this.mouse.y);
+    }
+  }
+
   private pointerAction(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
-    if (this.digMode === 'dig' || this.digMode === 'fill') {
-      const aim = this.renderer.aimTerrain(
-        clientX - rect.left,
-        clientY - rect.top,
-        this.digMode === 'fill',
-      );
-      if (aim) this.tryTerrain(aim);
+    if (this.isVoxelMode()) {
+      this.voxelDig(clientX - rect.left, clientY - rect.top);
       return;
     }
     const tile = this.tileAtClient(clientX, clientY);
@@ -694,7 +626,7 @@ class Game implements GameRef {
       return;
     }
     if (this.digMode) {
-      if (tile) this.tryTerrain({ x: tile.x, y: tile.y });
+      if (tile) this.tryPlant({ x: tile.x, y: tile.y });
       return;
     }
     const tree = this.renderer.pickTree(clientX - rect.left, clientY - rect.top);
@@ -719,29 +651,16 @@ class Game implements GameRef {
     this.walkSide = 1;
   }
 
-  /** Dig or fill: close by, send the action (with its cave layer when there is one). */
-  private tryTerrain(target: { x: number; y: number; layer?: number }): void {
+  /** Plant a sapling on a tile close by. */
+  private tryPlant(target: { x: number; y: number }): void {
     const you = this.state.you();
     if (!you) return;
-    const { x: tx, y: ty, layer } = target;
-    // A cave layer is worked from the tile edge: measure to the tile square.
-    const reach =
-      layer !== undefined
-        ? Math.hypot(
-            Math.max(tx - you.x, 0, you.x - (tx + 1)),
-            Math.max(ty - you.y, 0, you.y - (ty + 1)),
-          )
-        : Math.hypot(tx + 0.5 - you.x, ty + 0.5 - you.y);
-    if (reach > DIG_RANGE) {
+    const { x: tx, y: ty } = target;
+    if (Math.hypot(tx + 0.5 - you.x, ty + 0.5 - you.y) > DIG_RANGE) {
       this.toast('Get closer with WASD, the arrow keys or the joystick.', 'bad');
       return;
     }
-    if (this.digMode === 'plant') {
-      this.send({ t: 'plant', x: tx, y: ty });
-      return;
-    }
-    const t = this.digMode === 'fill' ? 'fill' : 'dig';
-    this.send({ t, x: tx, y: ty, layer });
+    if (this.digMode === 'plant') this.send({ t: 'plant', x: tx, y: ty });
   }
 
   private tileAtClient(clientX: number, clientY: number): { x: number; y: number } | null {
@@ -919,6 +838,7 @@ class Game implements GameRef {
         this.aimFirstPerson(now);
         this.ui.sync(now);
         this.tickMove(now);
+        this.digHold(now);
       }
     } catch (err) {
       const text = String((err as Error)?.message ?? err);
@@ -1032,9 +952,7 @@ class Game implements GameRef {
 }
 
 function toolName(kind: 'axe' | 'pickaxe', tier: number): string {
-  return kind === 'axe'
-    ? ['hands', 'hatchet', 'copper axe', 'bronze axe'][Math.min(3, tier)]
-    : ['hands', 'stone pickaxe', 'copper pickaxe', 'bronze pickaxe'][Math.min(3, tier)];
+  return TOOL_NAMES[kind][Math.min(3, tier)];
 }
 
 // Start after the DOM is ready (the script is a module, run after the parse).

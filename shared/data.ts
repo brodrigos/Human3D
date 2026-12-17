@@ -36,17 +36,17 @@ export const ITEMS: Record<string, ItemDef> = {
   wood: { name: 'Wood', color: '#8a6234', shape: 'wood', desc: 'Planks, charcoal, building.' },
   sapling: { name: 'Sapling', color: '#6f9c4a', shape: 'sapling', desc: 'Plant it in the ground to grow a tree.' },
   clay: { name: 'Clay', color: '#b8825f', shape: 'clay', desc: 'Bricks and furnace.' },
-  soil: { name: 'Soil', color: '#6f573c', shape: 'clay', desc: 'Dug ground. Use it to fill holes.' },
+  soil: { name: 'Soil', color: '#6f573c', shape: 'clay', desc: 'Dug earth.' },
   coal: { name: 'Coal', color: '#3a3a3e', shape: 'coal', desc: 'Furnace fuel.' },
   copper_ore: { name: 'Copper Ore', color: '#4f9c8c', shape: 'ore', desc: 'Smelts into copper bars.' },
-  iron_ore: { name: 'Iron Ore', color: '#a26244', shape: 'ore', desc: 'Needs a bronze pickaxe (next phase).' },
+  iron_ore: { name: 'Iron Ore', color: '#a26244', shape: 'ore', desc: 'Smelts into iron in the next phase.' },
   copper_bar: { name: 'Copper Bar', color: '#c1743f', shape: 'bar', desc: 'Soft metal: wire and hammer.' },
   cord: { name: 'Cord', color: '#c9b98a', shape: 'cord', desc: 'Binds a handle and a tool head.' },
   plank: { name: 'Plank', color: '#b98f5c', shape: 'plank' },
   brick: { name: 'Brick', color: '#a9563c', shape: 'brick' },
   charcoal: { name: 'Charcoal', color: '#43403f', shape: 'coal', desc: 'Fuel made from wood at the campfire.' },
   stone_axe: { name: 'Stone Hatchet', color: '#8e8b82', shape: 'axe', tool: { kind: 'axe', tier: 1 }, desc: 'Cuts down trees.' },
-  stone_pickaxe: { name: 'Stone Pickaxe', color: '#8e8b82', shape: 'pick', tool: { kind: 'pickaxe', tier: 1 }, desc: 'Mines coal and copper.' },
+  stone_pickaxe: { name: 'Stone Pickaxe', color: '#8e8b82', shape: 'pick', tool: { kind: 'pickaxe', tier: 1 }, desc: 'Pickaxe for the next tools.' },
   copper_hammer: { name: 'Copper Hammer', color: '#c1743f', shape: 'hammer', desc: 'Opens the way to real metalwork.' },
   copper_wire: { name: 'Copper Wire', color: '#d08a52', shape: 'wire', desc: 'The base of electricity (next phase).' },
   boat: { name: 'Boat', color: '#8a6234', shape: 'boat', desc: 'Crosses the sea to the islands. Press V at the water edge.' },
@@ -130,33 +130,6 @@ export const NODES: Record<string, NodeDef> = {
     respawn: 70,
     desc: 'Mud from the water edge.',
   },
-  coal: {
-    name: 'Coal Vein',
-    tool: 'pickaxe',
-    tier: 1,
-    duration: 4.5,
-    yields: [{ item: 'coal', count: 1 }],
-    respawn: 0,
-    desc: 'Needs a stone pickaxe.',
-  },
-  copper: {
-    name: 'Copper Vein',
-    tool: 'pickaxe',
-    tier: 1,
-    duration: 5.5,
-    yields: [{ item: 'copper_ore', count: 1 }],
-    respawn: 0,
-    desc: 'Green stains underground. Needs a stone pickaxe.',
-  },
-  iron: {
-    name: 'Iron Vein',
-    tool: 'pickaxe',
-    tier: 3,
-    duration: 7,
-    yields: [{ item: 'iron_ore', count: 1 }],
-    respawn: 0,
-    desc: 'Real iron underground. Needs a bronze pickaxe — next phase.',
-  },
 };
 
 export interface Recipe {
@@ -186,7 +159,7 @@ export const RECIPES: Recipe[] = [
     out: { item: 'stone_pickaxe', count: 1 },
     cost: { stick: 2, stone: 4, cord: 1 },
     unlock: 'tools_stone',
-    note: 'Opens the stone: coal and copper.',
+    note: 'Pickaxe for the next tools.',
   },
   {
     id: 'plank',
@@ -341,14 +314,6 @@ export const ERAS = [
   'Steam',
   'Electricity',
   'Electronics',
-];
-
-export const ERA_DESC = [
-  'You have nothing. Pick up what the ground gives.',
-  'Hatchet and pickaxe: wood and stone.',
-  'Campfire: light, heat and charcoal.',
-  'Furnace: turn clay into bricks and smelt metal.',
-  'Copper: wire and hammer. Metal opens the next door.',
 ];
 
 export function itemName(id: string): string {

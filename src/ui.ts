@@ -8,6 +8,7 @@ import {
   NODES,
   RECIPES,
   SMELTS,
+  TOOL_NAMES,
   buildDef,
   formatCost,
   itemName,
@@ -32,11 +33,11 @@ export type PanelState = { kind: 'craft' } | { kind: 'build' } | { kind: 'struct
 export interface GameRef {
   state: ClientState;
   placement: string | null;
-  digMode: 'dig' | 'fill' | 'plant' | null;
+  digMode: 'dig' | 'fill' | 'level' | 'plant' | null;
   panel: PanelState | null;
   send(msg: ClientMsg): void;
   setPlacement(kind: string | null): void;
-  setDigMode(mode: 'dig' | 'fill' | 'plant' | null): void;
+  setDigMode(mode: 'dig' | 'fill' | 'level' | 'plant' | null): void;
   toggleBoat(): void;
   /** Turns the view by 90° steps: 1 clockwise, -1 anti-clockwise. */
   rotateView(step?: number): void;
@@ -244,8 +245,9 @@ export class UI {
     const dig = this.game.digMode;
     this.buildHint.classList.toggle('hidden', !def && !dig);
     if (def) this.buildHintText.textContent = `Placing ${def.name} — click the map`;
-    else if (dig === 'dig') this.buildHintText.textContent = 'Digging — click the ground, or a slope face to open a cave cell';
-    else if (dig === 'fill') this.buildHintText.textContent = 'Filling — click a hole, open ground or a dug cave cell (1 soil per block, 2 per cave cell)';
+    else if (dig === 'dig') this.buildHintText.textContent = 'Digging — click or hold the ground to dig out a ball of earth (any material, no tool needed)';
+    else if (dig === 'fill') this.buildHintText.textContent = 'Filling — click a hole to put a ball of soil back (free)';
+    else if (dig === 'level') this.buildHintText.textContent = 'Leveling — click the ground to cut or fill the area to that height (free)';
     else if (dig === 'plant') this.buildHintText.textContent = 'Planting — click open ground (1 sapling per tree)';
   }
 
@@ -582,14 +584,13 @@ export class UI {
 
     // Terrain first: digging is how you find ore that is not on the
     // surface. It lives here because it is also a "piece" choice on the map.
-    const soil = s.inv.soil ?? 0;
     const saplings = s.inv.sapling ?? 0;
     body.append(h('div', 'section-label', 'Terrain'));
     body.append(
       h(
         'div',
         'row-note',
-        'Cutting a tree gives wood and 3 saplings. It does not grow back: plant a sapling to grow another. Loose stones on the surface and ore veins underground do not come back either. Digging lowers the ground. Filling raises it: a hole goes back up, and open ground gets a soil block. Cave water floods in from the sea or a hidden vein and slows walking and jumping when it is deep.',
+        'Cutting a tree gives wood and 3 saplings. It does not grow back: plant a sapling to grow another. Loose stones on the surface do not come back either. Digging carves a smooth ball of earth from any material with no tool: soil, stone, coal, copper and iron. Filling puts a ball of soil back into a hole, at no cost. Leveling cuts or fills the area around the click to match the height you click, at no cost.',
       ),
     );
     const terrain = h('div', 'btn-grid');
@@ -600,12 +601,19 @@ export class UI {
       this.game.setPanel(null);
       this.game.setDigMode('dig');
     });
-    const fillBtn = h('button', 'chip-btn', `Fill (${soil} soil)`);
+    const fillBtn = h('button', 'chip-btn', 'Fill');
     fillBtn.type = 'button';
     fillBtn.title = 'Fill (R)';
     fillBtn.addEventListener('click', () => {
       this.game.setPanel(null);
       this.game.setDigMode('fill');
+    });
+    const levelBtn = h('button', 'chip-btn', 'Level');
+    levelBtn.type = 'button';
+    levelBtn.title = 'Level (L)';
+    levelBtn.addEventListener('click', () => {
+      this.game.setPanel(null);
+      this.game.setDigMode('level');
     });
     const plantBtn = h('button', 'chip-btn', `🌱 Plant (${saplings})`);
     plantBtn.type = 'button';
@@ -614,7 +622,7 @@ export class UI {
       this.game.setPanel(null);
       this.game.setDigMode('plant');
     });
-    terrain.append(digBtn, fillBtn, plantBtn);
+    terrain.append(digBtn, fillBtn, levelBtn, plantBtn);
     body.append(terrain);
     body.append(h('div', 'section-label', 'Buildings'));
 
@@ -689,7 +697,7 @@ export class UI {
       const loadable = Object.keys(s.inv).filter((id) => (SMELTS[id] || FUELS.has(id)) && (s.inv[id] ?? 0) > 0);
       body.append(h('div', 'section-label', 'Put in the furnace'));
       if (!loadable.length) {
-        body.append(h('p', 'empty-note', 'You have no ore or fuel. Coal comes from dark veins or the campfire.'));
+        body.append(h('p', 'empty-note', 'You have no ore or fuel. Coal comes from underground or the campfire.'));
       }
       const grid2 = h('div', 'btn-grid');
       for (const id of loadable) {
@@ -769,11 +777,13 @@ export class UI {
   nodeHint(nodeType: string, tier: number): { label: string; locked: boolean; detail: string } {
     const def = NODES[nodeType];
     if (!def) return { label: nodeType, locked: false, detail: '' };
-    const locked = !!def.tool && tier < def.tier;
-    const detail = def.tool
+    // Ore mining has no tool requirement while the game is being tested.
+    const needsTool = !!def.tool;
+    const locked = needsTool && tier < def.tier;
+    const detail = needsTool
       ? locked
-        ? `Needs ${toolLabelFor(def.tool, def.tier)}`
-        : `Gathers with ${toolLabelFor(def.tool, Math.max(tier, def.tier))}`
+        ? `Needs ${toolLabelFor(def.tool!, def.tier)}`
+        : `Gathers with ${toolLabelFor(def.tool!, Math.max(tier, def.tier))}`
       : 'Gathers with your hands';
     return { label: def.name, locked, detail };
   }
@@ -789,10 +799,7 @@ function stationLabel(station: string): string {
 }
 
 function toolLabelFor(kind: 'axe' | 'pickaxe', tier: number): string {
-  const names =
-    kind === 'axe'
-      ? ['hands', 'hatchet', 'copper axe', 'bronze axe']
-      : ['hands', 'stone pickaxe', 'copper pickaxe', 'bronze pickaxe'];
+  const names = TOOL_NAMES[kind];
   return names[Math.min(tier, names.length - 1)];
 }
 

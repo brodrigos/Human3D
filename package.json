@@ -1,7 +1,7 @@
 {
   "name": "human3d",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "Human3D — a co-op sandbox of gathering, crafting and building, rebuilt in 3D with Babylon.js.",
   "scripts": {

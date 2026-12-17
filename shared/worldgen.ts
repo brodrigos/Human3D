@@ -6,7 +6,7 @@
  *  only reach them by boat), broad mountain ranges with cliff walls and snow
  *  peaks, and climate regions: plains, forests and deserts.
  */
-import { MAP_H, MAP_W, MAX_CUT, SEA_LEVEL } from './constants.ts';
+import { MAP_H, MAP_W, SEA_LEVEL } from './constants.ts';
 import {
   TILE_DESERT,
   TILE_FOREST,
@@ -32,8 +32,6 @@ export interface World {
   /** Terrain height per tile (0 = sea level, below that is water). */
   heights: number[];
   nodes: WorldNodeSeed[];
-  /** Veins hidden under the ground: only digging reaches them. */
-  buried: { x: number; y: number; type: string; depth: number }[];
   /** Spawn in coordinates of the current grid. */
   spawn: { x: number; y: number };
   /** World coordinate of the grid corner (0,0). */
@@ -173,56 +171,6 @@ function kitSpots(seed: number, sx: number, sy: number): Map<number, string> {
   return out;
 }
 
-/**
- * First coal and copper of a new map: hidden veins a short walk from spawn.
- * The coal is one cut down and the copper two cuts down, so the pickaxe has
- * work from the start without any ore lying open on the surface.
- */
-function kitVeins(seed: number, sx: number, sy: number): Map<number, { type: string; depth: number }> {
-  const out = new Map<number, { type: string; depth: number }>();
-  const veins: [string, number, number][] = [
-    ['coal', 0.6, 1],
-    ['copper', 2.4, 2],
-    ['coal', 3.9, 2],
-  ];
-  for (const [type, shift, depth] of veins) {
-    const a = shift + (hash2(seed, 7, 9, 29) - 0.5) * 0.3;
-    const r = 10 + hash2(seed, 3, 5, 31) * 4;
-    const x = Math.round(sx + Math.cos(a) * r);
-    const y = Math.round(sy + Math.sin(a) * r);
-    const id = nodeId(x, y);
-    if (!out.has(id)) out.set(id, { type, depth });
-  }
-  return out;
-}
-
-/**
- * Hidden ore vein at a world tile, or null. A low-frequency field makes a
- * connected patch of vein tiles; the ore type stays the same across each
- * 3x3 patch and coal sits nearer the surface than copper or iron. Depth is
- * counted in cuts from the tile top, so deep veins reach far below the sea.
- */
-function veinAt(
-  seed: number,
-  gx: number,
-  gy: number,
-  maxCuts: number,
-): { type: string; depth: number } | null {
-  const wx = gx + (fbm(seed + 4701, gx * 0.06, gy * 0.06, 2) - 0.5) * 7;
-  const wy = gy + (fbm(seed + 4801, gx * 0.06, gy * 0.06, 2) - 0.5) * 7;
-  if (fbm(seed + 4301, wx * 0.13, wy * 0.13, 3) <= 0.775) return null;
-  const kind = hash2(seed, Math.floor(wx / 3), Math.floor(wy / 3), 57);
-  const type = kind < 0.47 ? 'coal' : kind < 0.88 ? 'copper' : 'iron';
-  const roll = hash2(seed, gx, gy, 43);
-  const depth =
-    type === 'coal'
-      ? 2 + Math.floor(roll * 7)
-      : type === 'copper'
-        ? 3 + Math.floor(roll * 11)
-        : 8 + Math.floor(roll * Math.max(1, maxCuts - 7));
-  return { type, depth: Math.min(maxCuts, Math.max(1, depth)) };
-}
-
 export function generateWorld(
   seed: number,
   w = MAP_W,
@@ -235,9 +183,7 @@ export function generateWorld(
   const tiles = new Array<number>(w * h).fill(TILE_GRASS);
   const heights = new Array<number>(w * h).fill(0);
   const nodes: WorldNodeSeed[] = [];
-  const buried: { x: number; y: number; type: string; depth: number }[] = [];
   const kit = kitSpots(seed, spawnX, spawnY);
-  const kitV = kitVeins(seed, spawnX, spawnY);
 
   // Height with a 1-tile border: the coast needs to see its neighbor.
   const gw = w + 2;
@@ -274,17 +220,15 @@ export function generateWorld(
       else t = moist > 0.55 ? TILE_FOREST : TILE_GRASS;
       tiles[i] = t;
       // Surface minerals: only loose stones. Coal, copper and iron live in
-      // buried veins below, so the player digs to take them.
+      // the voxel earth below, so the player digs to take them.
       const id = nodeId(gx, gy);
-      const fixedVein = kitV.get(id);
       const sd = Math.hypot(gx - spawnX, gy - spawnY);
       // Low sand (sandbar) fades into the smoothed water of the shader.
       // A resource there would float, so only the high beach gets a resource.
       const surfaceOk =
         t !== TILE_WATER &&
         sd >= 2.6 &&
-        !(t === TILE_SAND && e < SEA_LEVEL + 0.05) &&
-        !fixedVein;
+        !(t === TILE_SAND && e < SEA_LEVEL + 0.05);
       if (surfaceOk) {
         const fixed = kit.get(id);
         let type: string | null = fixed ?? null;
@@ -341,14 +285,6 @@ export function generateWorld(
         // Grid coordinates (the id uses world coordinates, which do not change as the map grows).
         if (type) nodes.push({ id, type, x, y });
       }
-
-      // ---------- buried ore veins ----------
-      if (fixedVein) {
-        buried.push({ x, y, type: fixedVein.type, depth: fixedVein.depth });
-      } else {
-        const vein = veinAt(seed, gx, gy, MAX_CUT);
-        if (vein) buried.push({ x, y, type: vein.type, depth: vein.depth });
-      }
     }
   }
 
@@ -358,7 +294,6 @@ export function generateWorld(
     tiles,
     heights,
     nodes,
-    buried,
     spawn: { x: spawnX - ox, y: spawnY - oy },
     ox,
     oy,
