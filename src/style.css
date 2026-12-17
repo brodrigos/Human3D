@@ -1115,6 +1115,11 @@ body {
   text-align: center;
 }
 
+.join-modal .hint a {
+  color: var(--accent);
+  font-weight: 650;
+}
+
 .err {
   color: var(--bad);
   font-size: 12px;

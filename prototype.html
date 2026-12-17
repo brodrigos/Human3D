@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1d211a" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d211a'/%3E%3Cpath d='M16 5 27 16 16 27 5 16Z' fill='%236b8746'/%3E%3Cpath d='M16 11 21 16 16 21 11 16Z' fill='%23d9a441'/%3E%3C/svg%3E"
+    />
+    <title>Human3D — protótipo de escavação (voxels suaves)</title>
+  </head>
+  <body>
+    <canvas id="p-canvas"></canvas>
+    <div id="p-cross" aria-hidden="true"></div>
+
+    <div id="p-stats">
+      <div class="p-fps"><b id="p-fps">–</b> FPS</div>
+      <div>Triângulos <b id="p-tris">–</b></div>
+      <div>Chunks <b id="p-chunks">–</b></div>
+      <div>Escavar <b id="p-st-dig">–</b></div>
+      <div>média <b id="p-st-avg">–</b> · máx <b id="p-st-max">–</b></div>
+      <div>Arranque <b id="p-st-build">–</b></div>
+    </div>
+
+    <div id="p-sizes" role="group" aria-label="Tamanho do buraco">
+      <span>Raio <b id="p-radius">0.85</b> m</span>
+      <button type="button" data-r="0.55" title="Pequeno">P</button>
+      <button type="button" data-r="0.85" class="on" title="Médio">M</button>
+      <button type="button" data-r="1.2" title="Grande">G</button>
+    </div>
+
+    <div id="p-top">
+      <a href="/">← Jogo</a>
+      <button id="p-reset" type="button">Reiniciar</button>
+    </div>
+
+    <div id="p-hint">
+      Arrasta para olhar · <b>WASD</b> ou joystick para andar · segura <b>Cavar</b> para escavar · o túnel natural fica em frente.
+    </div>
+
+    <div id="p-stick" aria-label="Mover"><div id="p-knob"></div></div>
+
+    <div id="p-ctl">
+      <div class="p-row">
+        <button id="p-fill" type="button" aria-label="Encher">Encher</button>
+        <button id="p-jump" type="button" aria-label="Saltar">Saltar</button>
+      </div>
+      <button id="p-dig" type="button" aria-label="Cavar">Cavar</button>
+    </div>
+
+    <div id="p-loading"><span>A construir o mundo…</span></div>
+    <script type="module" src="/src/proto/main.ts"></script>
+  </body>
+</html>

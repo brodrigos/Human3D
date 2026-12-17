@@ -1,0 +1,332 @@
+:root {
+  --ink: #efe7d6;
+  --ink-dim: #b9b29f;
+  --accent: #d9a441;
+  --line: rgba(239, 231, 214, 0.24);
+  --panel: rgba(18, 20, 15, 0.78);
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #14170f;
+  color: var(--ink);
+  font-family: var(--font);
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+#p-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  outline: none;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ---------- crosshair ---------- */
+
+#p-cross {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* ---------- stats ---------- */
+
+#p-stats {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top));
+  left: calc(8px + env(safe-area-inset-left));
+  padding: 7px 10px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-dim);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 20;
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+#p-stats b {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+#p-stats .p-fps {
+  font-size: 13px;
+  color: var(--ink);
+  margin-bottom: 1px;
+}
+
+#p-stats .p-fps b {
+  font-size: 16px;
+  color: var(--accent);
+}
+
+/* ---------- brush size ---------- */
+
+#p-sizes {
+  position: fixed;
+  top: calc(152px + env(safe-area-inset-top));
+  left: calc(8px + env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-dim);
+  z-index: 21;
+}
+
+#p-sizes span {
+  margin-right: 2px;
+}
+
+#p-sizes b {
+  color: var(--ink);
+}
+
+#p-sizes button {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: rgba(22, 24, 19, 0.7);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+#p-sizes button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #1a1c16;
+}
+
+/* ---------- top right ---------- */
+
+#p-top {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top));
+  right: calc(8px + env(safe-area-inset-right));
+  display: flex;
+  gap: 6px;
+  z-index: 22;
+}
+
+#p-top a,
+#p-top button {
+  display: inline-grid;
+  place-items: center;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+#p-top button:active,
+#p-top a:active {
+  background: rgba(217, 164, 65, 0.3);
+}
+
+/* ---------- hint ---------- */
+
+#p-hint {
+  position: fixed;
+  top: calc(204px + env(safe-area-inset-top));
+  left: calc(8px + env(safe-area-inset-left));
+  max-width: min(250px, 62vw);
+  padding: 6px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--ink-dim);
+  pointer-events: none;
+  z-index: 19;
+}
+
+#p-hint b {
+  color: var(--ink);
+}
+
+/* ---------- controls ---------- */
+
+#p-stick {
+  position: fixed;
+  display: none;
+  left: calc(16px + env(safe-area-inset-left));
+  bottom: calc(62px + env(safe-area-inset-bottom));
+  width: 116px;
+  height: 116px;
+  border-radius: 50%;
+  background: rgba(22, 24, 19, 0.5);
+  border: 1.5px solid rgba(239, 231, 214, 0.28);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  z-index: 26;
+  touch-action: none;
+}
+
+#p-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  border-radius: 50%;
+  background: rgba(239, 231, 214, 0.82);
+  border: 1px solid rgba(22, 24, 19, 0.55);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  will-change: transform;
+}
+
+#p-stick.active {
+  border-color: var(--accent);
+  background: rgba(22, 24, 19, 0.66);
+}
+
+#p-stick.active #p-knob {
+  background: var(--accent);
+}
+
+#p-ctl {
+  position: fixed;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(58px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  z-index: 27;
+}
+
+.p-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#p-dig,
+#p-fill,
+#p-jump {
+  padding: 0;
+  border-radius: 50%;
+  font-family: var(--font);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.4);
+  touch-action: none;
+  cursor: pointer;
+}
+
+#p-dig {
+  width: 88px;
+  height: 88px;
+  font-size: 14px;
+  color: #1a1c16;
+  background: rgba(217, 164, 65, 0.94);
+  border: 2px solid rgba(255, 246, 224, 0.5);
+}
+
+#p-dig.on,
+#p-dig:active {
+  background: rgba(244, 190, 84, 1);
+  transform: scale(0.96);
+}
+
+#p-fill,
+#p-jump {
+  width: 58px;
+  height: 58px;
+  font-size: 11px;
+  color: var(--ink);
+  background: rgba(22, 24, 19, 0.84);
+  border: 1.5px solid rgba(239, 231, 214, 0.3);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+}
+
+#p-fill.on,
+#p-fill:active,
+#p-jump.on,
+#p-jump:active {
+  background: rgba(217, 164, 65, 0.32);
+  border-color: var(--accent);
+}
+
+/* ---------- loading ---------- */
+
+#p-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  background: rgba(12, 14, 10, 0.78);
+  font-size: 13px;
+  color: var(--ink-dim);
+  letter-spacing: 0.06em;
+}
+
+/* ---------- phone / touch ---------- */
+
+@media (pointer: coarse), (max-width: 760px) {
+  #p-stick {
+    display: block;
+  }
+}

@@ -180,6 +180,20 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 
 Iron veins already lie underground, but they need a bronze pickaxe: that is for the next phase.
 
+## Dig prototype (smooth voxels)
+
+`/prototype.html` (also linked on the join screen) is a standalone test page for a more realistic dig: the ground is a smooth voxel volume instead of tile boxes. The game itself, its server and its saves are not changed.
+
+- The volume uses 0.5 m cells and a Surface Nets mesh: the terrain, dug holes and tunnels are one continuous smooth surface, with no cubes and no tile grid.
+- It uses the game's terrain generator (seed 2024) on an 80×80 tile island and the game's tree models. A natural gully and tunnel is carved into the hill in front of the spawn, with a chamber at the end.
+- **Cavar** (hold it, or tap the ground, or left-click on a computer) removes a ball of earth where you aim. **Encher** puts a ball of soil back. `P` / `M` / `G` set the radius: 0.55, 0.85 or 1.2 m.
+- Drag to look. Walk with `W A S D` or the arrows, or the on-screen joystick (push it to the edge to run); `Shift` runs. Jump with `Space` or the **Saltar** button.
+- The overlay shows FPS, triangles, active chunks, the time of the last dig, the average and maximum dig time, and the build time at start. **Reiniciar** rebuilds the island.
+- Topsoil keeps the game's ground colours. Below it the walls show soil, clay, stone and ore pockets (coal, copper, iron). A roof above a vertex darkens it, and a torch light rides with the player.
+- Not in the prototype: cave water, saving, other players, resources, crafting and building.
+
+Files: `prototype.html`, `src/proto/voxel.ts` (field, materials, dig/fill, ray march), `src/proto/mesher.ts` (Surface Nets), `src/proto/main.ts` (scene, player, controls, measurements), `src/proto/proto.css`.
+
 ## Project structure
 
 ```

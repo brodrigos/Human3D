@@ -39,6 +39,13 @@ export interface AvatarModels {
   player?: AssetContainer;
 }
 
+export interface TreeModels {
+  pine?: Mesh;
+  pine2?: Mesh;
+  birch?: Mesh;
+  palm?: Mesh;
+}
+
 export interface GameModels {
   pine?: Mesh;
   pine2?: Mesh;
@@ -244,6 +251,22 @@ function tintedClone(
   clone.thinInstanceEnablePicking = true;
   clone.setEnabled(false);
   return clone;
+}
+
+/** Only the four tree models: used by the dig prototype page. */
+export async function loadTreeModels(scene: Scene): Promise<TreeModels> {
+  const [pine, pine2, birch, palm] = await Promise.all([
+    loadModel(scene, 'pine.glb', { name: 'pine-tree', height: 3.34 }),
+    loadModel(scene, 'pine2.glb', { name: 'pine2-tree', height: 3.34 }),
+    loadModel(scene, 'birch.glb', { name: 'birch-tree', height: 3.34 }),
+    loadModel(scene, 'palm.glb', { name: 'palm-tree', height: 3.34 }),
+  ]);
+  return {
+    pine: pine ?? undefined,
+    pine2: pine2 ?? undefined,
+    birch: birch ?? undefined,
+    palm: palm ?? undefined,
+  };
 }
 
 export async function loadGameModels(scene: Scene): Promise<GameModels> {
