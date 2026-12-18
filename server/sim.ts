@@ -60,6 +60,7 @@ import {
   M_SOIL,
   M_STONE,
   M_TOP,
+  Y0,
   Volume,
   type Vec3,
 } from '../shared/voxel.ts';
@@ -256,7 +257,7 @@ export class Room {
       this.nextChatId = this.chat.length + 1;
       this.savedPlayers = saved.players ?? {};
     }
-    this.voxel = new Volume(this.world.heights, this.world.tiles, this.world.w, this.world.h);
+    this.voxel = new Volume(this.world.heights, this.world.tiles, this.world.w, this.world.h, this.seed);
     this.voxelEdits = (saved?.voxel ?? [])
       .filter(
         (e) =>
@@ -384,10 +385,7 @@ export class Room {
 
   /** Height of the top solid voxel surface under a point (first hit from above). */
   private voxelSurface(x: number, z: number): number {
-    for (let y = 12; y > -3.2; y -= 0.2) {
-      if (this.voxel.sample(x, y, z) < 0) return y;
-    }
-    return -3.2;
+    return this.voxel.surfaceAt(x, z)?.y ?? Y0 + 0.5;
   }
 
   /** Applies one dig, fill or level edit to the server volume (no broadcast). */
@@ -591,7 +589,7 @@ export class Room {
       return 'Gather 12 stones and 5 clay (from the water edge) and build a furnace (B).';
     }
     if (!this.tech.has('copper')) {
-      return 'Dig underground to find copper: green ore lies in the stone below the surface.';
+      return 'Dig underground to find copper: green ore lies in the middle rock layer, from -18 m to -90 m.';
     }
     return 'Copper mastered. Make wire and the hammer — iron and electricity are the next phase.';
   }
@@ -1048,7 +1046,7 @@ export class Room {
       e.x += addL;
       e.z += addT;
     }
-    this.voxel = new Volume(this.world.heights, this.world.tiles, nw, nh);
+    this.voxel = new Volume(this.world.heights, this.world.tiles, nw, nh, this.seed);
     for (const e of this.voxelEdits) this.applyVoxelToVolume(e);
     this.buildWalk();
     this.dirtyWorld = { w: nw, h: nh, ox, oy };
@@ -1246,8 +1244,8 @@ export class Room {
     else if (p.x > this.world.w - 0.3) p.x = this.world.w - 0.3;
     if (p.y < 0.3) p.y = 0.3;
     else if (p.y > this.world.h - 0.3) p.y = this.world.h - 0.3;
-    if (p.alt < -3.2) {
-      p.alt = -3.2;
+    if (p.alt < Y0 + 0.02) {
+      p.alt = Y0 + 0.02;
       p.vz = 0;
       p.grounded = true;
     }

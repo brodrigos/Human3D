@@ -30,6 +30,10 @@
           <span id="clock-icon-mini" aria-hidden="true">☀</span>
           <span id="clock-time-mini">09:00</span>
         </div>
+        <div class="hud-card" id="level-box" title="Height relative to the water level (0 m). Below water is negative, above is positive.">
+          <span class="label">Level</span>
+          <strong id="level-value">0.0 m</strong>
+        </div>
       </header>
 
       <aside id="side">
@@ -122,7 +126,7 @@
             <li><kbd>E</kbd><span>Dig mode: click or hold the ground to dig out a smooth ball of earth. Any material gives way with no tool: soil, stone, coal, copper and iron.</span></li>
             <li><kbd>R</kbd><span>Fill mode: click a hole to put a ball of soil back. It costs no soil.</span></li>
             <li><kbd>L</kbd><span>Level mode: click the ground to cut or fill the area around it to the height you click. It costs no soil.</span></li>
-            <li><kbd>Caves</kbd><span>Dig into a hill or the ground to open a smooth cave or tunnel. Walk inside it: walls and ceilings stop the body. The torch appears in your hand whenever it is dark: at night outside, or under an earth roof inside a cave.</span></li>
+            <li><kbd>Caves</kbd><span>Natural caves wind under the land. Dig into a hill or the ground to open or reach a cave. Walk inside it: walls and ceilings stop the body. The torch appears in your hand whenever it is dark: at night outside, or under an earth roof inside a cave.</span></li>
             <li><kbd>P</kbd><span>Switch between first and third person</span></li>
             <li><kbd>V</kbd><span>Get in / out of the boat (needs a boat)</span></li>
             <li><kbd>Q</kbd><span>Turn the camera 90° (or use the minimap buttons)</span></li>
@@ -134,9 +138,15 @@
           <p class="help-note">
             Movement uses the keyboard on a computer, or the joystick and Jump button on a touch screen. The mouse or a tap selects and acts. Everything is shared: the map, the chests, the furnaces and the colony's knowledge.
             Anyone who enters through your link appears in the same world, and the world is still
-            saved tomorrow. The map has hills, hollows and a sea: the camera follows your character,
-            and the sun and the torch light the ground.
+            saved tomorrow. The water level is 0 m: the land above is positive and the earth below
+            is negative, down to -200 m. Ore veins sit in layers: coal shallow, copper in the middle
+            and iron deep. The map also has natural caves, hills, hollows and a sea: the camera
+            follows your character, and the sun and the torch light the ground.
           </p>
+          <label class="help-range">
+            <span>Terrain drawn around you: <strong id="render-radius-val">48 m</strong></span>
+            <input id="render-radius" type="range" min="16" max="128" step="8" value="48" />
+          </label>
           <button class="primary-btn" type="button" data-close>Back to the game</button>
         </div>
       </div>

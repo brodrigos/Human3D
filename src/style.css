@@ -1171,7 +1171,25 @@ kbd {
   font-size: 12px;
   line-height: 1.5;
   color: var(--ink-dim);
-  margin: 0 0 18px;
+  margin: 0 0 14px;
+}
+
+.help-range {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-dim);
+  margin: 0 0 16px;
+}
+
+.help-range strong {
+  color: var(--ink);
+}
+
+.help-range input {
+  width: 100%;
+  accent-color: var(--accent);
 }
 
 #help-btn {

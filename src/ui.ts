@@ -47,6 +47,9 @@ export interface GameRef {
   isFirstPerson(): boolean;
   setPanel(panel: PanelState | null): void;
   toast(text: string, kind?: 'good' | 'bad' | 'info'): void;
+  /** Radius in metres of the terrain drawn around the player. */
+  getTerrainRadius(): number;
+  setTerrainRadius(metres: number): void;
 }
 
 const MINI_COLORS: Record<number, string> = {
@@ -76,6 +79,7 @@ export class UI {
   private eraEl = document.getElementById('era') as HTMLElement;
   private eraDots = document.getElementById('era-dots') as HTMLElement;
   private objectiveEl = document.getElementById('objective-text') as HTMLElement;
+  private levelEl = document.getElementById('level-value') as HTMLElement;
   private roomEl = document.getElementById('room-id') as HTMLElement;
   private clockIcon = document.getElementById('clock-icon') as HTMLElement;
   private clockTime = document.getElementById('clock-time') as HTMLElement;
@@ -108,6 +112,7 @@ export class UI {
     this.game = game;
     this.copyButton();
     this.helpSetup();
+    this.radiusSetup();
     this.chatSetup();
     this.touchSetup();
     this.chatInput.addEventListener('blur', () => {
@@ -158,6 +163,23 @@ export class UI {
     this.helpModal.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
       if (target === this.helpModal || target.hasAttribute('data-close')) this.toggleHelp(false);
+    });
+  }
+
+  /** Slider in the help panel: how far around the player the terrain is drawn. */
+  private radiusSetup(): void {
+    const range = document.getElementById('render-radius') as HTMLInputElement | null;
+    const value = document.getElementById('render-radius-val');
+    if (!range || !value) return;
+    const sync = (): void => {
+      const n = this.game.getTerrainRadius();
+      range.value = String(n);
+      value.textContent = `${n} m`;
+    };
+    sync();
+    range.addEventListener('input', () => {
+      this.game.setTerrainRadius(Number(range.value));
+      sync();
     });
   }
 
@@ -285,6 +307,9 @@ export class UI {
     this.eraEl.textContent = ERAS[s.era] ?? '—';
     this.objectiveEl.textContent = s.objective;
     this.roomEl.textContent = s.roomId;
+    // Water level is 0 m: below it is negative, above it is positive.
+    const alt = Math.round((s.you()?.alt ?? 0) * 10) / 10;
+    this.levelEl.textContent = `${alt > 0 ? '+' : ''}${alt.toFixed(1)} m`;
 
     this.updateClock(now);
 

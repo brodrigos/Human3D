@@ -195,6 +195,15 @@ class Game implements GameRef {
     return this.renderer.rotation;
   }
 
+  /** Radius in metres of the terrain drawn around the player. */
+  getTerrainRadius(): number {
+    return this.renderer.getTerrainRadius();
+  }
+
+  setTerrainRadius(metres: number): void {
+    this.renderer.setTerrainRadius(metres);
+  }
+
   /** Switch between the third-person view and the eye-level view. */
   toggleFirstPerson(): void {
     if (!this.joined) return;

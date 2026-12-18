@@ -3,22 +3,26 @@
  *
  * A signed distance field (negative = solid earth, positive = air) is stored
  * on a lattice of 0.5 m points. A material byte per cell says what the earth
- * is (topsoil, soil, clay, stone, ore). The surface is extracted with Surface
- * Nets (see mesher.ts), so the ground and the dug holes are one continuous
- * smooth skin: no cubes, no tile grid.
+ * is (topsoil, soil, clay, stone, deep rock, ore). The surface is extracted
+ * with Surface Nets (see mesher.ts), so the ground, dug holes, natural caves
+ * and tunnels are one continuous smooth skin: no cubes, no tile grid.
  *
- * The field starts as the game's own terrain: sdf = y - ground(x, z). A dig
- * sphere of radius r removes every point inside it: sdf = max(sdf, r - dist).
- * A fill sphere adds earth back: sdf = min(sdf, dist - r).
- * A level disc flattens the surface inside it to one height.
+ * Water is level 0: above it is positive, below it is negative. The earth
+ * goes down to y = -200. The field starts as the game's own terrain with
+ * natural cave systems carved out; ore veins sit in three depth layers.
+ * A dig sphere of radius r removes every point inside it:
+ * sdf = max(sdf, r - dist). A fill sphere adds earth back:
+ * sdf = min(sdf, dist - r). A level disc flattens the surface inside it.
  */
 import { Color3 } from '@babylonjs/core';
+import { WORLD_BOTTOM } from './constants.ts';
 import { groundY } from './terrain.ts';
 import { TILE_ROCK, TILE_SNOW } from './types.ts';
 
 /** Metres per cell / lattice step. */
 export const VOX = 0.5;
-export const Y0 = -3.5;
+/** Bottom of the voxel earth: the depth reaches -200 m. */
+export const Y0 = WORLD_BOTTOM;
 export const Y1 = 12.5;
 export const CELLS_Y = Math.round((Y1 - Y0) / VOX);
 /** Cells per chunk side: an 8 m cube at VOX = 0.5. */
@@ -27,7 +31,8 @@ export const CHUNK = 16;
 /** The border of the island sinks under the sea, so the volume edge is hidden. */
 const EDGE_LOW = 2;
 const EDGE = 12;
-const SEA_BED = -1.8;
+/** The sea bed sits well above the bottom of the earth; rock and caves continue below it. */
+export const SEA_BED = -3;
 
 export const M_AIR = 0;
 export const M_TOP = 1;
@@ -38,6 +43,23 @@ export const M_DEEP = 5;
 export const M_COAL = 6;
 export const M_COPPER = 7;
 export const M_IRON = 8;
+
+/** Ore layers in world y (water level = 0): coal shallow, copper middle, iron deep. */
+export const COAL_LAYER_Y = -18;
+export const COPPER_LAYER_Y = -90;
+const DEEP_ROCK_Y = -42;
+
+/** Natural cave field: two winding noise surfaces meet to form tunnels. */
+const CAVE_FX = 0.032;
+const CAVE_FY = 0.065;
+const CAVE_RADIUS = 0.05;
+const CAVE_SCALE = 42;
+/** Rock far from any cave keeps this negative distance. */
+const CAVE_SOLID = -8;
+const CAVE_MAX = 6;
+const CY0 = Math.floor(Y0);
+const CY1 = Math.ceil(Y1);
+const CN_Y = CY1 - CY0 + 1;
 
 type RGB = [number, number, number];
 
@@ -107,6 +129,11 @@ export function hash3(x: number, y: number, z: number, salt = 0): number {
   );
 }
 
+/** A seed-derived salt, so each room has its own caves and ore veins. */
+function seedSalt(seed: number, salt: number): number {
+  return (Math.imul(seed | 0, 1640531527) + salt) | 0;
+}
+
 /** Smooth 3D value noise, 0..1. */
 function noise3(x: number, y: number, z: number, salt: number): number {
   const xi = Math.floor(x);
@@ -161,11 +188,18 @@ export interface Vec3 {
   z: number;
 }
 
+interface CaveGrid {
+  data: Float32Array;
+  nx: number;
+  nz: number;
+}
+
 export class Volume {
   readonly sdf: Float32Array;
   readonly mat: Uint8Array;
   readonly heights: number[];
   readonly tiles: number[];
+  readonly seed: number;
   /** Map size in tiles. The volume covers exactly this rectangle. */
   readonly w: number;
   readonly h: number;
@@ -178,12 +212,16 @@ export class Volume {
   readonly ncx: number;
   readonly ncy: number;
   readonly ncz: number;
+  /** Chunks that can hold a surface: ground, an edit or a natural cave. */
+  readonly chunkCandidates: number[] = [];
+  private readonly chunkMask: Uint8Array;
 
-  constructor(heights: number[], tiles: number[], w: number, h: number) {
+  constructor(heights: number[], tiles: number[], w: number, h: number, seed = 0) {
     this.heights = heights;
     this.tiles = tiles;
     this.w = w;
     this.h = h;
+    this.seed = seed | 0;
     this.cellsX = Math.round(w / VOX);
     this.cellsZ = Math.round(h / VOX);
     this.lx = this.cellsX + 1;
@@ -193,8 +231,9 @@ export class Volume {
     this.ncz = Math.ceil(this.cellsZ / CHUNK);
     this.sdf = new Float32Array(this.lx * this.ly * this.lz);
     this.mat = new Uint8Array(this.cellsX * this.cellsY * this.cellsZ);
-    this.buildField();
-    this.buildMaterials();
+    this.chunkMask = new Uint8Array(this.ncx * this.ncy * this.ncz);
+    const cave = this.buildField();
+    this.buildMaterials(cave.data);
   }
 
   /** Drawn original ground height at (x, z), with the island border sunk under the sea. */
@@ -208,65 +247,202 @@ export class Volume {
       const k = 1 - smoothstep(EDGE_LOW, EDGE, d);
       y = raw + (SEA_BED - raw) * k;
     }
-    // Deep ocean keeps a solid sea bed inside the volume, so the body never falls out.
-    const bed = Y0 + 0.5;
-    return y < bed ? bed : y;
+    // The original sea bed stays solid above the deep rock; the earth continues below it.
+    return y < SEA_BED ? SEA_BED : y;
   }
 
-  private buildField(): void {
-    const sdf = this.sdf;
-    const { lx, lz, ly } = this;
-    for (let j = 0; j < ly; j++) {
-      const y = Y0 + j * VOX;
-      const jBase = j * lz * lx;
-      for (let k = 0; k < lz; k++) {
-        const z = k * VOX;
-        const row = jBase + k * lx;
-        for (let i = 0; i < lx; i++) {
-          sdf[row + i] = y - this.groundAt(i * VOX, z);
-        }
+  private markChunk(cx: number, cy: number, cz: number): void {
+    if (cx < 0 || cy < 0 || cz < 0 || cx >= this.ncx || cy >= this.ncy || cz >= this.ncz) return;
+    const idx = cx + this.ncx * (cz + this.ncz * cy);
+    if (this.chunkMask[idx]) return;
+    this.chunkMask[idx] = 1;
+    this.chunkCandidates.push(idx);
+  }
+
+  /** Marks every chunk box that touches the given world-space box. */
+  private markChunkBox(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void {
+    const cw = CHUNK * VOX;
+    const cx0 = Math.max(0, Math.min(this.ncx - 1, Math.floor(x0 / cw)));
+    const cx1 = Math.max(0, Math.min(this.ncx - 1, Math.floor(x1 / cw)));
+    const cy0 = Math.max(0, Math.min(this.ncy - 1, Math.floor((y0 - Y0) / cw)));
+    const cy1 = Math.max(0, Math.min(this.ncy - 1, Math.floor((y1 - Y0) / cw)));
+    const cz0 = Math.max(0, Math.min(this.ncz - 1, Math.floor(z0 / cw)));
+    const cz1 = Math.max(0, Math.min(this.ncz - 1, Math.floor(z1 / cw)));
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        for (let cx = cx0; cx <= cx1; cx++) this.markChunk(cx, cy, cz);
       }
     }
   }
 
-  private buildMaterials(): void {
-    const mat = this.mat;
-    const w = this.w;
-    const h = this.h;
-    const tiles = this.tiles;
-    for (let k = 0; k < this.cellsZ; k++) {
+  /**
+   * Builds the coarse natural cave field and the fine signed distance field.
+   * Water is y = 0 and the field reaches y = -200.
+   */
+  private buildField(): CaveGrid {
+    const { lx, ly, lz, w, h, sdf } = this;
+    const cnX = w + 1;
+    const cnZ = h + 1;
+    const cave = new Float32Array(cnX * CN_Y * cnZ);
+    const groundCol = new Float32Array(cnX * cnZ);
+    for (let cz = 0; cz < cnZ; cz++) {
+      for (let cx = 0; cx < cnX; cx++) groundCol[cz * cnX + cx] = this.groundAt(cx, cz);
+    }
+    const seed = this.seed;
+    const sU = seedSalt(seed, 101);
+    const sV = seedSalt(seed, 211);
+    const sMouth = seedSalt(seed, 307);
+    for (let bz = 0; bz < cnZ; bz++) {
+      const z = bz;
+      for (let bx = 0; bx < cnX; bx++) {
+        const x = bx;
+        const ground = groundCol[bz * cnX + bx];
+        const land = ground > 0.8;
+        // Cave mouths open only through high ground and where a wide mask allows it.
+        const mouth = ground > 1.4 && noise2(x * 0.045, z * 0.045, sMouth) > 0.6;
+        const roof = mouth ? 0.25 : land ? 3.0 : 4.5;
+        const maxY = ground - roof;
+        for (let by = 0; by < CN_Y; by++) {
+          const y = CY0 + by;
+          let cd = CAVE_SOLID;
+          if (y <= maxY) {
+            const u = noise3(x * CAVE_FX, y * CAVE_FY + 3.7, z * CAVE_FX, sU);
+            const v = noise3(x * CAVE_FX + 7.3, y * CAVE_FY + 11.9, z * CAVE_FX + 5.7, sV);
+            const d = Math.max(Math.abs(u - 0.5), Math.abs(v - 0.5));
+            const raw = (CAVE_RADIUS - d) * CAVE_SCALE;
+            cd = raw < CAVE_SOLID ? CAVE_SOLID : raw > CAVE_MAX ? CAVE_MAX : raw;
+          }
+          cave[(by * cnZ + bz) * cnX + bx] = cd;
+          if (cd > 0) this.markChunkBox(x - 2.5, y - 2.5, z - 2.5, x + 2.5, y + 2.5, z + 2.5);
+        }
+      }
+    }
+
+    // Ground height per fine column, reused for the field and the candidate chunks.
+    const tops = new Float32Array(lx * lz);
+    for (let k = 0; k < lz; k++) {
+      const z = k * VOX;
+      for (let i = 0; i < lx; i++) tops[k * lx + i] = this.groundAt(i * VOX, z);
+    }
+    const yBase0 = Y0 - CY0;
+    for (let j = 0; j < ly; j++) {
+      const y = Y0 + j * VOX;
+      const gy = yBase0 + j * VOX;
+      let by = Math.min(CN_Y - 2, Math.floor(gy));
+      if (by < 0) by = 0;
+      const ty = gy - by;
+      const y0Base = by * cnZ * cnX;
+      const y1Base = y0Base + cnZ * cnX;
+      const jBase = j * lz * lx;
+      for (let k = 0; k < lz; k++) {
+        const fz = k * VOX;
+        let bz = Math.min(cnZ - 2, Math.floor(fz));
+        if (bz < 0) bz = 0;
+        const tz = fz - bz;
+        const z0 = bz * cnX;
+        const z1 = z0 + cnX;
+        const row = jBase + k * lx;
+        for (let i = 0; i < lx; i++) {
+          const fx = i * VOX;
+          let bx = Math.min(cnX - 2, Math.floor(fx));
+          if (bx < 0) bx = 0;
+          const tx = fx - bx;
+          const a0 = y0Base + z0 + bx;
+          const b0 = y0Base + z1 + bx;
+          const a1 = y1Base + z0 + bx;
+          const b1 = y1Base + z1 + bx;
+          const v00 = cave[a0] + (cave[a0 + 1] - cave[a0]) * tx;
+          const v01 = cave[b0] + (cave[b0 + 1] - cave[b0]) * tx;
+          const v10 = cave[a1] + (cave[a1 + 1] - cave[a1]) * tx;
+          const v11 = cave[b1] + (cave[b1 + 1] - cave[b1]) * tx;
+          const v0 = v00 + (v01 - v00) * tz;
+          const v1 = v10 + (v11 - v10) * tz;
+          const cv = v0 + (v1 - v0) * ty;
+          const terrain = y - tops[k * lx + i];
+          sdf[row + i] = cv > terrain ? cv : terrain;
+        }
+      }
+    }
+
+    // Surface chunks near the original ground.
+    for (let k = 0; k < lz; k++) {
+      const z = k * VOX;
+      for (let i = 0; i < lx; i++) {
+        const x = i * VOX;
+        const top = tops[k * lx + i];
+        this.markChunkBox(x - 0.5, top - 1, z - 0.5, x + 0.5, top + 1, z + 0.5);
+      }
+    }
+    return { data: cave, nx: cnX, nz: cnZ };
+  }
+
+  /**
+   * Builds the material cell grid. Rock is assigned on 1 m blocks with three
+   * ore layers: coal shallow, copper in the middle and iron deep. Natural cave
+   * air is left as M_AIR so digging and filling see it as open space.
+   */
+  private buildMaterials(cave: Float32Array): void {
+    const { mat, w, h, tiles, cellsX, cellsZ, cellsY } = this;
+    const cnX = w + 1;
+    const cnZ = h + 1;
+    const BLOCK_H = Math.ceil(Y1 - CY0);
+    const rock = new Uint8Array(w * BLOCK_H * h);
+    const seed = this.seed;
+    const sDeep = seedSalt(seed, 401);
+    const sLayer1 = seedSalt(seed, 409);
+    const sLayer2 = seedSalt(seed, 419);
+    const sCoal = seedSalt(seed, 431);
+    const sCopper = seedSalt(seed, 433);
+    const sIron = seedSalt(seed, 439);
+
+    // 1) Rock and ore veins on 1 m blocks, divided by depth layer.
+    for (let bz = 0; bz < h; bz++) {
+      const z = bz + 0.5;
+      for (let bx = 0; bx < w; bx++) {
+        const x = bx + 0.5;
+        const deepY = DEEP_ROCK_Y + (noise2(x * 0.028, z * 0.028, sDeep) - 0.5) * 18;
+        const coalFloor = COAL_LAYER_Y + (noise2(x * 0.03, z * 0.03, sLayer1) - 0.5) * 10;
+        const copperFloor = COPPER_LAYER_Y + (noise2(x * 0.026, z * 0.026, sLayer2) - 0.5) * 18;
+        for (let by = 0; by < BLOCK_H; by++) {
+          const y = CY0 + by + 0.5;
+          let m = y < deepY ? M_DEEP : M_STONE;
+          if (y > coalFloor) {
+            if (noise3(x * 0.075, y * 0.11, z * 0.075, sCoal) > 0.83) m = M_COAL;
+          } else if (y > copperFloor) {
+            if (noise3(x * 0.075 + 3.7, y * 0.11 + 1.3, z * 0.075 + 8.1, sCopper) > 0.83) m = M_COPPER;
+          } else {
+            if (noise3(x * 0.075 + 6.2, y * 0.11 + 4.7, z * 0.075 + 2.9, sIron) > 0.83) m = M_IRON;
+          }
+          rock[(by * h + bz) * w + bx] = m;
+        }
+      }
+    }
+
+    // 2) Fine cells: topsoil, soil and clay near the surface, then the rock layers.
+    for (let k = 0; k < cellsZ; k++) {
       const zc = (k + 0.5) * VOX;
-      const tz = Math.min(h - 1, Math.floor(zc));
-      for (let i = 0; i < this.cellsX; i++) {
+      const bz = Math.min(h - 1, Math.floor(zc));
+      for (let i = 0; i < cellsX; i++) {
         const xc = (i + 0.5) * VOX;
-        const tx = Math.min(w - 1, Math.floor(xc));
-        const tile = tiles[tz * w + tx] ?? 2;
+        const bx = Math.min(w - 1, Math.floor(xc));
+        const tile = tiles[bz * w + bx] ?? 2;
         const top = this.groundAt(xc, zc);
         const topBand = 0.4 + 0.26 * noise2(xc * 0.35, zc * 0.35, 3);
         const rocky = tile === TILE_ROCK || tile === TILE_SNOW;
         const soilEnd = topBand + (rocky ? 0 : 0.7 + 0.55 * noise2(xc * 0.21 + 9, zc * 0.21, 7));
         const clayRoll = noise2(xc * 0.16 + 31, zc * 0.16 + 17, 19);
-        for (let j = 0; j < this.cellsY; j++) {
+        const jEnd = Math.min(cellsY, Math.max(0, Math.ceil((top - Y0) / VOX)));
+        for (let j = 0; j < jEnd; j++) {
           const yc = Y0 + (j + 0.5) * VOX;
-          if (yc >= top) continue;
-          const idx = (j * this.cellsZ + k) * this.cellsX + i;
+          const by = Math.min(BLOCK_H - 1, Math.max(0, Math.floor(yc - CY0)));
+          const idx = (j * cellsZ + k) * cellsX + i;
+          // Open space of a natural cave has no material.
+          if (cave[((by * cnZ + bz) * cnX + bx)] > 0) continue;
           const depth = top - yc;
           let m: number;
           if (depth < topBand) m = M_TOP;
           else if (depth < soilEnd) m = clayRoll > 0.52 ? M_CLAY : M_SOIL;
-          else {
-            const strata = noise2((xc + zc) * 0.05, yc * 0.42, 23);
-            m = depth > 5.6 + 2.2 * strata ? M_DEEP : M_STONE;
-            if (depth > soilEnd + 0.9) {
-              const na = noise3(xc * 0.36, yc * 0.58, zc * 0.36, 61);
-              if (na > 0.69 && depth < 6.4) m = M_COAL;
-              else {
-                const nb = noise3(xc * 0.36 + 13.7, yc * 0.58 + 4.1, zc * 0.36 + 8.3, 67);
-                if (nb > 0.7 && depth > 1.9) m = M_COPPER;
-                else if (nb < 0.3 && depth > 3.3) m = M_IRON;
-              }
-            }
-          }
+          else m = rock[(by * h + bz) * w + bx] || M_STONE;
           mat[idx] = m;
         }
       }
@@ -421,10 +597,14 @@ export class Volume {
         break;
       }
     }
+    const ground = this.groundAt(wx, wz);
+    if (!roofed && wy < ground - 1.2) roofed = true;
     let sky = 1;
     if (roofed) {
-      const depth = Math.max(0, this.groundAt(wx, wz) - wy);
+      const depth = Math.max(0, ground - wy);
       sky = 0.46 + 0.32 * (1 - smoothstep(0.5, 3.3, depth));
+      // Deep caves get little sky light: the torch in the hand does the work.
+      sky *= 1 - 0.38 * smoothstep(14, 70, depth);
     }
     out[0] = c[0] * sky;
     out[1] = c[1] * sky;
@@ -432,7 +612,7 @@ export class Volume {
   }
 
   private chunkRange(i0: number, i1: number, j0: number, j1: number, k0: number, k1: number): ChunkRange {
-    return {
+    const r = {
       cx0: Math.max(0, Math.floor(i0 / CHUNK)),
       cy0: Math.max(0, Math.floor(j0 / CHUNK)),
       cz0: Math.max(0, Math.floor(k0 / CHUNK)),
@@ -440,6 +620,13 @@ export class Volume {
       cy1: Math.min(this.ncy - 1, Math.floor((j1 + 1) / CHUNK)),
       cz1: Math.min(this.ncz - 1, Math.floor((k1 + 1) / CHUNK)),
     };
+    // An edit can add a surface to chunks that were solid before.
+    for (let cy = r.cy0; cy <= r.cy1; cy++) {
+      for (let cz = r.cz0; cz <= r.cz1; cz++) {
+        for (let cx = r.cx0; cx <= r.cx1; cx++) this.markChunk(cx, cy, cz);
+      }
+    }
+    return r;
   }
 
   /**
@@ -667,7 +854,10 @@ export class Volume {
   ): RayHit | null {
     let t = 0;
     const g: Vec3 = { x: 0, y: 1, z: 0 };
-    for (let i = 0; i < 180 && t < maxDist; i++) {
+    // A downward ray may cross more than 200 m of deep shaft or cave, so the
+    // step budget grows with maxDist.
+    const maxSteps = Math.min(1400, Math.ceil(maxDist / 0.5) + 40);
+    for (let i = 0; i < maxSteps && t < maxDist; i++) {
       const x = ox + dx * t;
       const y = oy + dy * t;
       const z = oz + dz * t;

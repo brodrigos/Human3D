@@ -18,6 +18,15 @@ export const GROW_MARGIN = 24;
 export const SEA_LEVEL = 0.30;
 /** World units per 1.0 of elevation. The sea surface is y = 0. */
 export const H_SCALE = 16;
+/** The water surface is level 0: below it is negative, above it is positive. */
+export const WATER_LEVEL = 0;
+/** Lowest point of the voxel earth: the depth reaches -200 m. */
+export const WORLD_BOTTOM = -200;
+
+/** Default radius (metres) of the terrain drawn around the player. */
+export const TERRAIN_RENDER_RADIUS = 48;
+export const TERRAIN_RENDER_RADIUS_MIN = 16;
+export const TERRAIN_RENDER_RADIUS_MAX = 128;
 
 /** Character speed in tiles per second. */
 export const PLAYER_SPEED = 3.6;

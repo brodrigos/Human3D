@@ -30,10 +30,17 @@ import {
   Vector3,
   VertexData,
 } from '@babylonjs/core';
-import { BOAT_Y, TICK_MS } from '../shared/constants.ts';
+import {
+  BOAT_Y,
+  TERRAIN_RENDER_RADIUS,
+  TERRAIN_RENDER_RADIUS_MAX,
+  TERRAIN_RENDER_RADIUS_MIN,
+  TICK_MS,
+  WATER_LEVEL,
+} from '../shared/constants.ts';
 import { groundY } from '../shared/terrain.ts';
 import { meshChunk } from '../shared/mesher.ts';
-import { M_TOP, Volume, type ChunkRange } from '../shared/voxel.ts';
+import { CHUNK, M_TOP, VOX, Y0, Y1, Volume, type ChunkRange } from '../shared/voxel.ts';
 import {
   TILE_FOREST,
   TILE_GRASS,
@@ -66,7 +73,9 @@ import {
   type StructureVisual,
 } from './models3d.ts';
 
-const WATER_SURFACE = 0;
+const WATER_SURFACE = WATER_LEVEL;
+/** Local storage key of the drawn terrain radius, in metres. */
+const RADIUS_KEY = 'colonia.radius';
 /** Trees are at least three times taller. Narrower growth keeps the view open. */
 const TREE_HEIGHT = 3.15;
 const TREE_WIDTH = 2.15;
@@ -113,6 +122,23 @@ function hashTile(x: number, y: number, salt = 0): number {
 
 function clamp(v: number, a: number, b: number): number {
   return v < a ? a : v > b ? b : v;
+}
+
+/** Drawn terrain radius from `?radius=` (or `?raio=`) or the saved setting. */
+function savedRenderRadius(): number {
+  try {
+    const params = new URLSearchParams(location.search);
+    const raw = params.get('radius') ?? params.get('raio') ?? localStorage.getItem(RADIUS_KEY);
+    if (raw !== null && raw !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n)) {
+        return clamp(Math.round(n), TERRAIN_RENDER_RADIUS_MIN, TERRAIN_RENDER_RADIUS_MAX);
+      }
+    }
+  } catch {
+    /* URL or storage unavailable: use the default */
+  }
+  return TERRAIN_RENDER_RADIUS;
 }
 
 function lerpColor(out: Color3, a: Color3, b: Color3, t: number): Color3 {
@@ -347,8 +373,13 @@ export class Renderer3D {
   /** Smooth voxel volume of the current room and its chunk meshes. */
   private vol: Volume | null = null;
   private voxChunks = new Map<number, Mesh>();
+  private voxEmpty = new Set<number>();
   private voxKey = '';
   private voxApplied = 0;
+  /** Radius in metres of the terrain chunks drawn around the player. */
+  private renderRadius = TERRAIN_RENDER_RADIUS;
+  private readonly voxFocus = new Vector3(NaN, NaN, NaN);
+  private voxDirty = true;
   private pickTiles = new Map<Mesh, { x: number; y: number }[]>();
   private treeParts = new Map<number, { parts: FallPart[]; y: number }>();
   private falls: FallRecord[] = [];
@@ -425,6 +456,7 @@ export class Renderer3D {
   constructor(canvas: HTMLCanvasElement, state: ClientState) {
     this.canvas = canvas;
     this.state = state;
+    this.renderRadius = savedRenderRadius();
     this.engine = new Engine(
       canvas,
       true,
@@ -753,6 +785,10 @@ export class Renderer3D {
     const w = this.state.w;
     const h = this.state.h;
     if (tx < 0 || ty < 0 || tx >= w || ty >= h) return WATER_SURFACE;
+    if (this.vol) {
+      const hit = this.vol.rayCast(tx + 0.5, Y1 - 0.25, ty + 0.5, 0, -1, 0, Y1 - Y0 + 1);
+      if (hit) return hit.y;
+    }
     return this.groundAt(tx + 0.5, ty + 0.5);
   }
 
@@ -788,6 +824,25 @@ export class Renderer3D {
 
   zoomBy(delta: number): void {
     this.camera.zoom = clamp(this.camera.zoom + delta, 0.7, 1.9);
+  }
+
+  /** Radius in metres of the terrain drawn around the player. */
+  getTerrainRadius(): number {
+    return this.renderRadius;
+  }
+
+  /** Changes the drawn terrain radius at runtime and saves it in this browser. */
+  setTerrainRadius(metres: number): void {
+    const next = clamp(Math.round(metres), TERRAIN_RENDER_RADIUS_MIN, TERRAIN_RENDER_RADIUS_MAX);
+    if (next === this.renderRadius) return;
+    this.renderRadius = next;
+    try {
+      localStorage.setItem(RADIUS_KEY, String(next));
+    } catch {
+      /* storage unavailable */
+    }
+    this.voxDirty = true;
+    this.decoKey = '';
   }
 
   rotate(step = 1): void {
@@ -943,7 +998,10 @@ export class Renderer3D {
     this.scene.render();
   }
 
-  /** Smooth voxel terrain: builds the volume from the room world and meshes every chunk. */
+  /**
+   * Smooth voxel terrain: builds the volume from the room world and meshes
+   * only the chunks inside the configured radius around the player.
+   */
   private ensureVoxel(now: number): void {
     const s = this.state;
     if (!s.w || !s.h || !s.heights.length) return;
@@ -951,20 +1009,14 @@ export class Renderer3D {
     if (key !== this.voxKey) {
       this.voxKey = key;
       this.disposeVoxel();
-      this.vol = new Volume(s.heights, s.tiles, s.w, s.h);
+      this.vol = new Volume(s.heights, s.tiles, s.w, s.h, s.seed);
       for (const e of s.voxelEdits) this.applyVoxelEdit(e, false);
       this.voxApplied = s.voxelEdits.length;
-      for (let cy = 0; cy < this.vol.ncy; cy++) {
-        for (let cz = 0; cz < this.vol.ncz; cz++) {
-          for (let cx = 0; cx < this.vol.ncx; cx++) this.rebuildVoxChunk(cx, cy, cz);
-        }
-      }
       this.ensureWater();
       if (now - this.lastDepthAt > 180) {
         this.lastDepthAt = now;
         this.buildCoastTexture();
       }
-      return;
     }
     if (this.vol && s.voxelEdits.length > this.voxApplied) {
       for (let i = this.voxApplied; i < s.voxelEdits.length; i++) {
@@ -972,6 +1024,7 @@ export class Renderer3D {
       }
       this.voxApplied = s.voxelEdits.length;
     }
+    if (this.vol) this.updateVoxChunks();
   }
 
   private disposeVoxel(): void {
@@ -980,7 +1033,10 @@ export class Renderer3D {
       mesh.dispose();
     }
     this.voxChunks.clear();
+    this.voxEmpty.clear();
     this.vol = null;
+    this.voxFocus.set(NaN, NaN, NaN);
+    this.voxDirty = true;
   }
 
   private applyVoxelEdit(
@@ -1000,8 +1056,78 @@ export class Renderer3D {
   private remeshVoxRange(r: ChunkRange): void {
     for (let cy = r.cy0; cy <= r.cy1; cy++) {
       for (let cz = r.cz0; cz <= r.cz1; cz++) {
-        for (let cx = r.cx0; cx <= r.cx1; cx++) this.rebuildVoxChunk(cx, cy, cz);
+        for (let cx = r.cx0; cx <= r.cx1; cx++) {
+          const idx = cx + (this.vol?.ncx ?? 1) * (cz + (this.vol?.ncz ?? 1) * cy);
+          this.voxEmpty.delete(idx);
+          if (this.voxChunks.has(idx)) this.rebuildVoxChunk(cx, cy, cz);
+        }
       }
+    }
+    this.voxDirty = true;
+  }
+
+  /** Updates the meshes around the player: builds chunks inside the radius and drops the rest. */
+  private updateVoxChunks(): void {
+    const vol = this.vol;
+    if (!vol) return;
+    const you = this.state.you();
+    const fx = you ? you.x : this.cam.target.x;
+    const fy = you ? you.alt + 0.9 : this.cam.target.y;
+    const fz = you ? you.y : this.cam.target.z;
+    if (
+      !this.voxDirty &&
+      Number.isFinite(this.voxFocus.x) &&
+      Math.hypot(fx - this.voxFocus.x, fy - this.voxFocus.y, fz - this.voxFocus.z) <= 1.5
+    ) {
+      return;
+    }
+    this.voxDirty = false;
+    this.voxFocus.set(fx, fy, fz);
+    const cw = CHUNK * VOX;
+    const radius = this.renderRadius;
+    const r2 = radius * radius;
+    const want = new Set<number>();
+    const candidates = vol.chunkCandidates;
+    for (let n = 0; n < candidates.length; n++) {
+      const idx = candidates[n];
+      if (this.voxChunks.has(idx) || this.voxEmpty.has(idx)) {
+        // An active chunk must stay wanted even when it has no geometry now.
+        if (this.voxChunks.has(idx)) {
+          const cx = idx % vol.ncx;
+          const rest = (idx - cx) / vol.ncx;
+          const cz = rest % vol.ncz;
+          const cy = (rest - cz) / vol.ncz;
+          const x0 = cx * cw;
+          const y0 = Y0 + cy * cw;
+          const z0 = cz * cw;
+          const dx = fx < x0 ? x0 - fx : fx > x0 + cw ? fx - (x0 + cw) : 0;
+          const dy = fy < y0 ? y0 - fy : fy > y0 + cw ? fy - (y0 + cw) : 0;
+          const dz = fz < z0 ? z0 - fz : fz > z0 + cw ? fz - (z0 + cw) : 0;
+          if (dx * dx + dy * dy + dz * dz <= r2) want.add(idx);
+        }
+        continue;
+      }
+      const cx = idx % vol.ncx;
+      const rest = (idx - cx) / vol.ncx;
+      const cz = rest % vol.ncz;
+      const cy = (rest - cz) / vol.ncz;
+      const x0 = cx * cw;
+      const y0 = Y0 + cy * cw;
+      const z0 = cz * cw;
+      const dx = fx < x0 ? x0 - fx : fx > x0 + cw ? fx - (x0 + cw) : 0;
+      const dy = fy < y0 ? y0 - fy : fy > y0 + cw ? fy - (y0 + cw) : 0;
+      const dz = fz < z0 ? z0 - fz : fz > z0 + cw ? fz - (z0 + cw) : 0;
+      if (dx * dx + dy * dy + dz * dz > r2) continue;
+      want.add(idx);
+      this.rebuildVoxChunk(cx, cy, cz);
+    }
+    for (const idx of [...this.voxChunks.keys()]) {
+      if (want.has(idx)) continue;
+      const mesh = this.voxChunks.get(idx);
+      if (!mesh) continue;
+      this.shadow.removeShadowCaster(mesh);
+      mesh.dispose();
+      this.voxChunks.delete(idx);
     }
   }
 
@@ -1009,12 +1135,19 @@ export class Renderer3D {
     const vol = this.vol;
     if (!vol) return;
     const idx = cx + vol.ncx * (cz + vol.ncz * cy);
+    if (this.voxEmpty.has(idx)) return;
     const geom = meshChunk(vol, cx, cy, cz);
     let mesh = this.voxChunks.get(idx);
     if (!geom) {
-      if (mesh) mesh.setEnabled(false);
+      if (mesh) {
+        this.shadow.removeShadowCaster(mesh);
+        mesh.dispose();
+        this.voxChunks.delete(idx);
+      }
+      this.voxEmpty.add(idx);
       return;
     }
+    this.voxEmpty.delete(idx);
     if (!mesh) {
       mesh = new Mesh(`vox-${idx}`, this.scene);
       mesh.material = this.terrainMat;
@@ -1174,7 +1307,7 @@ export class Renderer3D {
     }
     const bx = Math.round(this.cam.target.x / TREE_DRAW_STEP);
     const bz = Math.round(this.cam.target.z / TREE_DRAW_STEP);
-    this.treeReach = this.viewTreeReach();
+    this.treeReach = Math.min(this.viewTreeReach(), this.renderRadius);
     // The trees follow the view: the key carries the camera pose, so turning or
     // zooming rebuilds the instance list.
     const view = `${bx},${bz}:${Math.round(this.cam.alpha * 12)},${Math.round(this.cam.beta * 12)},${Math.ceil(this.treeReach)}`;
@@ -1264,6 +1397,7 @@ export class Renderer3D {
         if (dx * dx + dz * dz > reach) continue;
       }
       const y = this.tileY(tx, ty);
+      if (Math.abs(y + 1 - this.cam.target.y) > this.renderRadius + 4) continue;
       if (node.type === 'tree' && !inView(cx, y + 2, cz)) continue;
       const tile = { x: tx, y: ty };
       const r = hashTile(node.id & 0xffff, (node.id / 65536) | 0, 3);
@@ -1406,9 +1540,9 @@ export class Renderer3D {
       }
     }
 
-    // Grass covers the green topsoil (grass, forest and hill tiles). One wide
-    // patch every two tiles, with a small offset and rotation, so the grid does
-    // not show. The patches follow the voxel surface and stay only on topsoil
+    // Grass covers the green topsoil (grass, forest and hill tiles). Two small
+    // 3D tufts grow on every tile, with a small offset and rotation, so the grid
+    // does not show. The tufts follow the voxel surface and stay only on topsoil
     // that is still green after digging, filling or levelling.
     const grass = this.deco.grass;
     if (grass && this.vol) {
@@ -1418,7 +1552,7 @@ export class Renderer3D {
       const tileTypes = this.state.tiles;
       const built = new Set<number>();
       for (const st of this.state.structures.values()) built.add(st.y * w + st.x);
-      const grassReach = Math.min(this.treeReach, GRASS_DRAW_RADIUS);
+      const grassReach = Math.min(this.treeReach, GRASS_DRAW_RADIUS, this.renderRadius);
       const gr2 = grassReach * grassReach;
       const x0 = Math.max(0, Math.floor(focusX - grassReach));
       const x1 = Math.min(w - 1, Math.floor(focusX + grassReach));
@@ -1430,28 +1564,28 @@ export class Renderer3D {
           const kind = tileTypes[ti];
           if (kind !== TILE_GRASS && kind !== TILE_FOREST && kind !== TILE_HILL) continue;
           if (built.has(ti)) continue;
-          // One patch every two tiles: each one is wider than its tile, so the
-          // patches still overlap and cover all the green ground.
-          if (((tx + tz) & 1) !== 0) continue;
-          const px = tx + 0.5 + (hashTile(tx, tz, 67) - 0.5) * 0.26;
-          const pz = tz + 0.5 + (hashTile(tx, tz, 69) - 0.5) * 0.26;
-          const dx = px - focusX;
-          const dz = pz - focusZ;
-          if (dx * dx + dz * dz > gr2) continue;
-          const surf = vol.surfaceAt(px, pz);
-          if (!surf || surf.mat !== M_TOP || surf.ny < 0.4) continue;
-          if (surf.y < WATER_SURFACE + 0.12) continue;
-          if (!inView(px, surf.y + 0.25, pz, 1.4)) continue;
-          const yaw = hashTile(tx, tz, 71) * Math.PI * 2;
-          // The patch model is 1.6 m wide and 0.39 m tall: this gives 1.68–2.03 m
-          // wide clumps about 0.31–0.37 m high.
-          const wide = 1.05 + hashTile(tx, tz, 73) * 0.22;
-          const tall = 0.8 + hashTile(tx, tz, 79) * 0.16;
-          add(
-            grass,
-            instanceMatrix(px, surf.y - 0.02, pz, yaw, wide, tall, wide),
-            { x: tx, y: tz },
-          );
+          for (let n = 0; n < 2; n++) {
+            const px = tx + 0.16 + hashTile(tx, tz, 83 + n * 19) * 0.68;
+            const pz = tz + 0.16 + hashTile(tx, tz, 89 + n * 19) * 0.68;
+            const dx = px - focusX;
+            const dz = pz - focusZ;
+            if (dx * dx + dz * dz > gr2) continue;
+            const surf = vol.surfaceAt(px, pz);
+            if (!surf || surf.mat !== M_TOP || surf.ny < 0.4) continue;
+            if (surf.y < WATER_SURFACE + 0.12) continue;
+            if (Math.abs(surf.y - this.cam.target.y) > this.renderRadius + 2) continue;
+            if (!inView(px, surf.y + 0.2, pz, 0.8)) continue;
+            const yaw = hashTile(tx, tz, 97 + n * 19) * Math.PI * 2;
+            // The tuft model is about 0.4 m wide and 0.25–0.42 m tall: this
+            // gives 0.25–0.45 m high tufts about 0.32–0.5 m wide.
+            const wide = 0.9 + hashTile(tx, tz, 101 + n * 19) * 0.22;
+            const tall = 0.95 + hashTile(tx, tz, 103 + n * 19) * 0.13;
+            add(
+              grass,
+              instanceMatrix(px, surf.y - 0.015, pz, yaw, wide, tall, wide),
+              { x: tx, y: tz },
+            );
+          }
         }
       }
     }
@@ -1606,7 +1740,9 @@ export class Renderer3D {
     if (local && you && !you.boat && this.vol) {
       const px = local.pos.x;
       const pz = local.pos.z;
-      if (this.vol.roofed(px, local.pos.y + 1.2, pz, 14)) underRoofNow = 1;
+      if (this.vol.roofed(px, local.pos.y + 1.2, pz, 14) || local.pos.y < this.groundAt(px, pz) - 2.5) {
+        underRoofNow = 1;
+      }
       const up = this.vol.rayCast(px, local.pos.y + 0.4, pz, 0, 1, 0, 4);
       if (up) ceil = up.y;
     }

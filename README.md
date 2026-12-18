@@ -1,6 +1,6 @@
 # Human3D
 
-A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared map and the server come from it; the client now draws a perspective 3D world with smooth terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. The environment models are CC0 assets from [3D Valley](https://3dvalley.com/library) and [Meshy](https://www.meshy.ai/), and the player is a CC0 character by [Vuena](https://vuena.itch.io/blocky-characters-free-sample), all bundled in `public/models/`; the game downloads nothing at runtime and falls back to Babylon primitives if a model fails to load.
+A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down sandbox. The shared map and the server come from it; the client now draws a perspective 3D world with smooth terrain, water, trees, buildings and a day/night cycle. Built with [Babylon.js](https://www.babylonjs.com/) and TypeScript. The environment models are CC0 assets from [3D Valley](https://3dvalley.com/library) and [Meshy](https://www.meshy.ai/), the grass tuft is generated in this repository, and the player is a CC0 character by [Vuena](https://vuena.itch.io/blocky-characters-free-sample), all bundled in `public/models/`; the game downloads nothing at runtime and falls back to Babylon primitives if a model fails to load.
 
 ![The coast at noon](docs/screenshot.png)
 
@@ -9,11 +9,14 @@ A 3D port of [human](https://github.com/brodrigos/human), the co-op top-down san
 ## What is in the game
 
 - **One shared map**: the world grows as you explore. Each side gains a new band when someone gets close to the edge.
-- **Islands and sea**: deep ocean separates the lands. You can walk into the water on foot, or use a boat to cross it faster. The smooth voxel ground continues under the sea.
+- **Islands and sea**: deep ocean separates the lands. You can walk into the water on foot, or use a boat to cross it faster. The smooth voxel ground continues under the sea. Water is level `0`: land above is positive, and everything below the water is negative.
+- **Deep earth**: the earth goes down to `-200 m`. The **Level** readout in the HUD shows your height: positive above the sea, negative below it.
 - **Biomes**: plains, forests, deserts and mountain ranges, each with its own ground color and resources.
 - **3D camera**: a perspective view that follows your character. Zoom with the wheel, drag with the middle mouse button to look around, and press `Q` (or the minimap buttons) to turn the view 90°. The minimap turns with it.
 - **Smooth voxel terrain**: the ground, holes and tunnels are one continuous voxel surface. **Dig** (`E`) carves a smooth ball of earth from any material with no tool needed. **Fill** (`R`) puts a ball of soil back, at no cost, to close a hole or raise the ground. **Level** (`L`) cuts or fills the area around the click to match the height you click, at no cost. The surface is solid: walk into a tunnel or cave and the walls and ceiling stop the body.
-- **Ore underground**: the surface holds only loose stones. Coal, copper and iron lie in pockets inside the rock below, also below the water line. Dig the rock around them to take the ore.
+- **Natural caves**: winding caves run under the land and through the deep rock. Some open at the surface on high ground; others are found by digging. The torch turns on by itself underground.
+- **Ore underground**: the surface holds only loose stones. Ore veins are divided by depth layer: **coal** in the shallow rock (above `-18 m`), **copper** in the middle layer (`-18 m` to `-90 m`) and **iron** in the deep layer (below `-90 m`, down to `-200 m`). Dig the rock around them to take the ore.
+- **Terrain drawn near the player**: only the terrain chunks inside a radius around the player are drawn. The default is 48 m. Change it with the slider in the Help panel (`H`) or with `?radius=32` in the address bar. The setting is saved in the browser.
 - **Trees, stones and saplings**: chopping a tree gives wood and 3 saplings, but it does not grow back. A planted sapling becomes a new tree. Loose stones on the surface do not come back either.
 - **Crafting chain**: rope, stone hatchet, pickaxe, plank, brick, charcoal, copper bar, wire, hammer and boat.
 - **Buildings**: campfire, workbench, floor, wall, shared chest and a furnace that smelts copper.
@@ -157,9 +160,10 @@ When the game opens, type a name and a room. Use the **Copy invite** button to s
 2. Tap **Dig** (or press `E`) and click, hold or tap the target near you. Each hit digs a smooth 0.85 m ball of earth and gives the materials it removed: **Soil** from earth and clay, **Stone** from stone, and **Coal**, **Copper Ore** or **Iron Ore** from the pockets in the rock. The surface has only loose stones: all coal, copper and iron lie underground, also below the sea.
 3. **Fill** (or press `R`) puts a 0.85 m ball of soil back where you aim. It costs no soil. Use it to close a hole or raise the ground.
 4. **Level** (or press `L`) flattens a 1.6 m radius patch around the point you click to that point's height. It cuts bumps and fills holes in one click, and costs no soil. Digging out the cut part still gives its materials.
-5. Dig into a hill or the ground to open a tunnel or cave. Walk inside it: the floor holds you, and the walls and ceiling stop you. A jump inside stops the head below the roof.
-6. Inside a cave or tunnel the roof blocks the sun. The torch appears in your hand whenever it is dark: at night outside, or under an earth roof after digging into a hill or the ground.
-7. The terrain, every hole, every fill and every level edit are shared with all players and saved with the room.
+5. Dig into a hill or the ground to open a tunnel or to reach a natural cave. Natural caves also open at the surface on some high ground. Walk inside: the floor holds you, and the walls and ceiling stop you. A jump inside stops the head below the roof.
+6. Ore veins follow the depth layers: coal above `-18 m`, copper from `-18 m` to `-90 m`, and iron below `-90 m`. The earth goes down to `-200 m`.
+7. Inside a cave or tunnel the roof blocks the sun. The torch appears in your hand whenever it is dark: at night outside, or under an earth roof after digging into a hill or the ground.
+8. The terrain, natural caves, every hole, every fill and every level edit are shared with all players and saved with the room.
 
 ### Trees, stones and saplings
 
@@ -181,7 +185,7 @@ Iron pockets also lie underground; iron tools are for the next phase.
 
 ## Smooth voxels (the prototype, now in the game)
 
-The smooth-voxel dig from the prototype is now the game's terrain: `shared/voxel.ts` holds the volume (0.5 m cells, materials, dig/fill spheres, ray march, roof test) and `shared/mesher.ts` extracts the Surface Nets skin. The server owns the volume and the player physics on the field; every dig or fill sphere goes to all players and is saved in the room. The client builds the same volume from the room world, meshes its chunks, and re-meshes only the chunks a sphere touched.
+The smooth-voxel dig from the prototype is now the game's terrain: `shared/voxel.ts` holds the volume (0.5 m cells, materials, natural caves, dig/fill spheres, ray march, roof test) and `shared/mesher.ts` extracts the Surface Nets skin. The water surface is y = 0; the earth goes down to y = -200. Ore veins are split over three depth layers. Natural caves come from a seed-based 3D noise field, so the server and every client generate the same caves. The server owns the volume and the player physics on the field; every dig or fill sphere goes to all players and is saved in the room. The client builds the same volume from the room world but meshes and draws only the chunks inside the configured radius around the player (default 48 m; slider in Help or `?radius=`). It re-meshes only the drawn chunks an edit touched, and drops chunks when the player moves away. The volume keeps a list of the chunks that can hold a surface (ground, edits and caves), so solid-empty chunks are never meshed.
 
 - **Dig** (`E`, then click, hold or tap) carves a 0.85 m ball of earth where you aim. **Fill** (`R`) puts a ball of soil back, at no cost. **Level** (`L`) clicks the ground to cut or fill the area around it to that height, at no cost. These terrain tools need no tool while testing.
 - The torch is shown in the player's hand and lights the walls whenever it is dark: at night outside, or under an earth roof after digging into a hill or the ground.
@@ -193,7 +197,7 @@ The smooth-voxel dig from the prototype is now the game's terrain: `shared/voxel
 index.html          Game page and interface text
 src/                Client
   main.ts           Entry point, player input, network and modes
-  render3d.ts        Babylon.js scene: voxel terrain, water, sky, lights, camera
+  render3d.ts        Babylon.js scene: voxel terrain streamed near the player, water, sky, lights, camera
   assets3d.ts       Loads the CC0 GLB models and converts their materials
   models3d.ts       Models and fallbacks: trees, rocks, resources, buildings, players, boat
   state.ts          Local state and application of server ticks
@@ -210,7 +214,7 @@ shared/             Code shared by both sides
   data.ts           Items, recipes, buildings, eras
   types.ts          Types and client/server messages
   worldgen.ts       World generation and relief
-  voxel.ts          Smooth voxel volume: materials, dig/fill spheres, ray march, roof test
+  voxel.ts          Smooth voxel volume: layers, ore veins, natural caves, dig/fill spheres, ray march, roof test
   mesher.ts         Surface Nets mesher for the voxel chunks
 docs/               Screenshots used in this README
 public/models/      CC0 GLB models from 3D Valley, Meshy and other CC0 packs
@@ -238,10 +242,11 @@ To start a new world, delete the room file with the server stopped. The `data/ro
 
 - Original game, server and rules: [human](https://github.com/brodrigos/human) by [brodrigos](https://github.com/brodrigos).
 - 3D client: this repository, built with [Babylon.js](https://www.babylonjs.com/).
-- Models: [3D Valley](https://3dvalley.com/library), CC0. The palm tree is a CC0 model by topazdragon117 from Meshy ([palm tree](https://www.meshy.ai/posts/palm-tree-01a20157-52a6-7395-8990-f2cfc9d6e821)). The pine and birch are CC0 models by cayceeb12 from Meshy ([pine](https://www.meshy.ai/posts/0199768c-4095-728e-85c2-78da96dd6a7a), [birch](https://www.meshy.ai/posts/01997689-ce18-725f-88e0-3647197bbddb)), and the second pine is a CC0 model by shaunhartley53 from Meshy ([pine tree](https://www.meshy.ai/posts/pine-tree-01a0422a-26c2-7648-b4ff-f7c997ead164)). The grass covering the green ground is the CC0 [Emerald Grass Patch](https://www.meshy.ai/posts/emerald-grass-patch-01a0837a-b6a0-7079-aedb-345a61b9eab9) by HackerYacker from Meshy. All these models are simplified and resized for the game. The rest of the environment packs are by [Quaternius](https://quaternius.com/) (stump, chest), [Kenney](https://kenney.nl/) (rocks, resources, buildings, boat) and OpenGameArt (clay jar). The player is the hero of the [free low-poly characters](https://github.com/Vuena/free-low-poly-characters-cc0) set by [Vuena](https://vuena.itch.io/), CC0, with its palette texture and its idle, walk and run clips.
+- Models: [3D Valley](https://3dvalley.com/library), CC0. The palm tree is a CC0 model by topazdragon117 from Meshy ([palm tree](https://www.meshy.ai/posts/palm-tree-01a20157-52a6-7395-8990-f2cfc9d6e821)). The pine and birch are CC0 models by cayceeb12 from Meshy ([pine](https://www.meshy.ai/posts/0199768c-4095-728e-85c2-78da96dd6a7a), [birch](https://www.meshy.ai/posts/01997689-ce18-725f-88e0-3647197bbddb)), and the second pine is a CC0 model by shaunhartley53 from Meshy ([pine tree](https://www.meshy.ai/posts/pine-tree-01a0422a-26c2-7648-b4ff-f7c997ead164)). The grass tufts on the green ground are a small 3D model generated in this repository (`public/models/grass.glb`). All the other models are simplified and resized for the game. The rest of the environment packs are by [Quaternius](https://quaternius.com/) (stump, chest), [Kenney](https://kenney.nl/) (rocks, resources, buildings, boat) and OpenGameArt (clay jar). The player is the hero of the [free low-poly characters](https://github.com/Vuena/free-low-poly-characters-cc0) set by [Vuena](https://vuena.itch.io/), CC0, with its palette texture and its idle, walk and run clips.
 
 ## Versions
 
+- **v0.8.0** — water is level `0` and the earth reaches `-200 m`: the new **Level** readout shows positive heights above the sea and negative depths below it. Natural caves wind underground and open on high ground. Ore veins are split by depth layer: coal above `-18 m`, copper from `-18 m` to `-90 m` and iron below `-90 m` down to `-200 m`. The client draws only the terrain chunks inside a radius around the player (default 48 m, slider in Help or `?radius=` in the address bar). Grass is now a generated model of small 3D tufts, two per green tile, 0.25–0.45 m tall. Adds the Meshy model-search workflow and project skill.
 - **v0.7.0** — the green ground (grass, forest and hill tiles) is now covered with the CC0 Emerald Grass Patch model from Meshy. Wide grass clumps follow the voxel surface, overlap the tiles and stay only on green topsoil: digging, filling and levelling update them. The grass does not take clicks, and the model is simplified and resized for the game with its credit in the README.
 - **v0.6.0** — the smooth voxel terrain from the prototype is now the game's terrain. Dig and fill are spheres carved into one continuous surface, the new Level tool (`L`) flattens a patch to the clicked height, the server runs the body physics on the field, and the torch appears under any earth roof. Old tile cuts, cave cells, cave water and soil blocks are gone from the game, saves, help and README. Also: new birch, pine and palm tree models replace the oak, pine and palm trees, with a second pine model for variety.
 - **v0.5.0** — the textured, animated player, tapping the ground to walk there, lighter trees near the view, and `?fps=1` to read the frame rate.
