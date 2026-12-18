@@ -268,7 +268,7 @@ export class Room {
           Number.isFinite(e.r) &&
           e.r > 0,
       )
-      .map((e) => ({ kind: e.kind === 'fill' ? 'fill' : 'dig', x: e.x, y: e.y, z: e.z, r: e.r }));
+      .map((e) => ({ kind: e.kind === 'fill' || e.kind === 'level' ? e.kind : 'dig', x: e.x, y: e.y, z: e.z, r: e.r }));
     for (const e of this.voxelEdits) this.applyVoxelToVolume(e);
     this.buildWalk();
   }
@@ -1198,7 +1198,8 @@ export class Room {
       mz /= ml;
     }
     const speed = PLAYER_SPEED * (p.sprint ? PLAYER_RUN_SPEED : 1);
-    if (ml > 0.001 && !p.job) {
+    const idle = ml <= 0.001 || !!p.job;
+    if (!idle) {
       p.dx = mx;
       p.dy = mz;
       const nx = p.x + mx * speed * dt;
@@ -1218,28 +1219,45 @@ export class Room {
       p.jumpAt = 0;
       p.grounded = false;
     }
+    const prevAlt = p.alt;
     p.vz -= GRAVITY * dt;
     p.alt += p.vz * dt;
-    const g = this.grad;
-    let grounded = false;
-    for (let iter = 0; iter < 3; iter++) {
-      for (let h = 0; h < 3; h++) {
-        const sy = p.alt + (h === 0 ? 0.36 : h === 1 ? 0.95 : 1.5);
-        const d = this.voxel.distance(p.x, sy, p.y, g);
-        if (d >= 0.32) continue;
-        const push = 0.32 - d;
-        p.x += g.x * push;
-        p.alt += g.y * push;
-        p.y += g.z * push;
-        if (g.y > 0.4) {
-          grounded = true;
+    if (idle) {
+      // Standing still: never push sideways. Resolving a steep slope along
+      // its normal every tick made an idle body slide downhill. Hold x and y
+      // and rest the feet on the floor below, found by a downward ray.
+      p.grounded = false;
+      const floor = this.voxel.rayCast(p.x, Math.max(prevAlt, p.alt) + 0.55, p.y, 0, -1, 0, 8);
+      if (floor && floor.ny >= 0.1) {
+        const restAlt = floor.y + Math.min(0.32 / Math.max(floor.ny, 0.15), 0.4) - 0.41;
+        if (p.alt <= restAlt) {
+          p.alt = restAlt;
           if (p.vz < 0) p.vz = 0;
-        } else if (g.y < -0.4 && p.vz > 0) {
-          p.vz = 0;
+          p.grounded = true;
         }
       }
+    } else {
+      const g = this.grad;
+      let grounded = false;
+      for (let iter = 0; iter < 3; iter++) {
+        for (let h = 0; h < 3; h++) {
+          const sy = p.alt + (h === 0 ? 0.36 : h === 1 ? 0.95 : 1.5);
+          const d = this.voxel.distance(p.x, sy, p.y, g);
+          if (d >= 0.32) continue;
+          const push = 0.32 - d;
+          p.x += g.x * push;
+          p.alt += g.y * push;
+          p.y += g.z * push;
+          if (g.y > 0.4) {
+            grounded = true;
+            if (p.vz < 0) p.vz = 0;
+          } else if (g.y < -0.4 && p.vz > 0) {
+            p.vz = 0;
+          }
+        }
+      }
+      p.grounded = grounded;
     }
-    p.grounded = grounded;
     if (p.x < 0.3) p.x = 0.3;
     else if (p.x > this.world.w - 0.3) p.x = this.world.w - 0.3;
     if (p.y < 0.3) p.y = 0.3;

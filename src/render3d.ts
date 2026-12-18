@@ -76,6 +76,9 @@ import {
 const WATER_SURFACE = WATER_LEVEL;
 /** Local storage key of the drawn terrain radius, in metres. */
 const RADIUS_KEY = 'colonia.radius';
+/** Torch light: orange at night outside, warm white in caves so ores keep their colour. */
+const TORCH_NIGHT_COLOR = Color3.FromHexString('#ffb35c');
+const TORCH_CAVE_COLOR = Color3.FromHexString('#ffd0a0');
 /** Trees are at least three times taller. Narrower growth keeps the view open. */
 const TREE_HEIGHT = 3.15;
 const TREE_WIDTH = 2.15;
@@ -703,7 +706,7 @@ export class Renderer3D {
     this.torchLight = new PointLight('torch-light', new Vector3(0, 4, 0), this.scene);
     this.torchLight.intensity = 0;
     this.torchLight.range = 11;
-    this.torchLight.diffuse = Color3.FromHexString('#ffb35c');
+    this.torchLight.diffuse = TORCH_NIGHT_COLOR.clone();
     this.torchLight.specular = Color3.Black();
 
     for (let i = 0; i < 3; i++) {
@@ -1740,7 +1743,7 @@ export class Renderer3D {
     if (local && you && !you.boat && this.vol) {
       const px = local.pos.x;
       const pz = local.pos.z;
-      if (this.vol.roofed(px, local.pos.y + 1.2, pz, 14) || local.pos.y < this.groundAt(px, pz) - 2.5) {
+      if (this.vol.roofed(px, local.pos.y + 1.2, pz, 22) || local.pos.y < this.groundAt(px, pz) - 2.5) {
         underRoofNow = 1;
       }
       const up = this.vol.rayCast(px, local.pos.y + 0.4, pz, 0, 1, 0, 4);
@@ -1752,7 +1755,14 @@ export class Renderer3D {
       const on = night > 0.2 || this.underRoof > 0.15;
       local.avatar.torch.setEnabled(on);
       const flicker = 0.85 + Math.sin(now * 0.013) * 0.08 + Math.sin(now * 0.031) * 0.05;
-      this.torchLight.intensity = on ? Math.max(0.65, night * 3.1 + this.underRoof * 2.4) * flicker : 0;
+      // In a cave the torch reaches farther and burns brighter. Outside at
+      // night it keeps the old 11 m range so open land stays as dark as before.
+      const cave = this.underRoof;
+      this.torchLight.range = 11 + cave * 37;
+      this.torchLight.intensity = on
+        ? Math.max(0.65, night * 3.1 * (1 - cave) + cave * 7.5) * flicker
+        : 0;
+      Color3.LerpToRef(TORCH_NIGHT_COLOR, TORCH_CAVE_COLOR, cave, this.torchLight.diffuse);
       const handY = ceil === Infinity ? local.pos.y + 1.9 : Math.min(local.pos.y + 1.9, Math.max(local.pos.y + 0.25, ceil - 0.3));
       this.torchLight.position.set(
         local.pos.x + Math.cos(local.yaw) * 0.2,

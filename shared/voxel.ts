@@ -86,9 +86,10 @@ const SOIL_PAL = lin(['#6f573c', '#765d40', '#685138', '#705939']);
 const CLAY_PAL = lin(['#94765a', '#8c6f52', '#9b7d5f', '#876a4e']);
 const STONE_PAL = lin(['#8a8980', '#807f77', '#93928a', '#7a7972']);
 const DEEP_PAL = lin(['#6e7074', '#67696d', '#76787b', '#63656a']);
-const COAL_PAL = lin(['#2f2f34', '#38383d', '#2a2a2e', '#3d3d42']);
-const COPPER_PAL = lin(['#5f8f7e', '#67a08b', '#578474', '#6fa894']);
-const IRON_PAL = lin(['#8f6b4c', '#99724f', '#856245', '#a07a55']);
+// Ore palettes carry more contrast than rock so each vein reads in torchlight.
+const COAL_PAL = lin(['#23232b', '#3a3a48', '#191920', '#505062']);
+const COPPER_PAL = lin(['#3f9a78', '#58b293', '#36886a', '#6fc2a2']);
+const IRON_PAL = lin(['#a87349', '#bd8552', '#94623e', '#cf9962']);
 
 const MAT_PAL: RGB[][] = [
   SOIL_PAL,
@@ -602,9 +603,15 @@ export class Volume {
     let sky = 1;
     if (roofed) {
       const depth = Math.max(0, ground - wy);
-      sky = 0.46 + 0.32 * (1 - smoothstep(0.5, 3.3, depth));
-      // Deep caves get little sky light: the torch in the hand does the work.
-      sky *= 1 - 0.38 * smoothstep(14, 70, depth);
+      sky = 0.65 + 0.27 * (1 - smoothstep(0.5, 3.3, depth));
+      // Deep caves get less sky light: the torch in the hand does the work.
+      sky *= 1 - 0.16 * smoothstep(14, 90, depth);
+    }
+    // Roofed ore keeps a higher light floor so veins stay readable in dark
+    // caves; copper and iron also get a small boost. Open ground is untouched.
+    if (m >= M_COAL && m <= M_IRON) {
+      if (roofed) sky = Math.max(sky, m === M_COAL ? 0.55 : 0.82);
+      if (m !== M_COAL) sky *= 1.15;
     }
     out[0] = c[0] * sky;
     out[1] = c[1] * sky;
